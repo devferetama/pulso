@@ -1,14 +1,14 @@
 //! Background collector: PDH, DXGI, ADL, storage IOCTLs, IP Helper and sysinfo.
 //! No administrator rights and no child processes.
 use crate::model::*;
-use std::collections::{HashMap, HashSet};
+use crate::sampling::{Procs, run};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
 use windows::Win32::NetworkManagement::IpHelper::*;
@@ -31,34 +31,12 @@ const SLOW_EVERY: u64 = 10;
 const PING_EVERY: Duration = Duration::from_secs(5);
 const PING_TARGET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
-/// Duration of the last collection in microseconds (for diagnostics).
-#[allow(dead_code)] // read by examples/probe.rs
-pub static COLLECT_US: AtomicU64 = AtomicU64::new(0);
-
 /// Starts the sampling thread. `on_sample` runs after each published snapshot.
 pub fn spawn(shared: Arc<Shared>, on_sample: impl Fn() + Send + 'static) {
     let ping = spawn_ping(shared.clone());
     std::thread::spawn(move || {
         let mut collector = Collector::new(ping);
-        let mut deadline = Instant::now() + PERIOD;
-        loop {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            let start = Instant::now();
-            let snap = collector.sample();
-            COLLECT_US.store(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-            if let Ok(mut h) = shared.history.lock() {
-                h.push(&snap);
-            }
-            if let Ok(mut s) = shared.snap.lock() {
-                *s = snap;
-            }
-            on_sample();
-            deadline += PERIOD;
-            // After a suspend, resume from now instead of replaying missed ticks.
-            if deadline < Instant::now() {
-                deadline = Instant::now() + PERIOD;
-            }
-        }
+        run(&shared, || collector.sample(), on_sample)
     });
 }
 
@@ -766,65 +744,3 @@ fn ping_once(icmp: HANDLE) -> Option<f32> {
 }
 
 // ---------------------------------------------------------------- Processes
-
-struct Procs {
-    sys: Option<System>,
-    cpus: f32,
-    seen: HashSet<u32>,
-    at: Option<Instant>,
-    last: Vec<Proc>,
-}
-
-impl Procs {
-    fn new() -> Self {
-        let mut sys = System::new().ok();
-        // Per-process CPU usage is scaled by the CPU list, which starts empty.
-        if let Some(sys) = &mut sys {
-            sys.refresh_cpu_list(CpuRefreshKind::nothing());
-        }
-        let cpus = sys.as_ref().map_or(1, |s| s.cpus().len().max(1)) as f32;
-        let mut procs = Self { sys, cpus, seen: HashSet::new(), at: None, last: Vec::new() };
-        // Baseline for CPU and I/O deltas.
-        procs.refresh(&HashMap::new());
-        procs
-    }
-
-    fn refresh(&mut self, gpu_by_pid: &HashMap<u32, f32>) {
-        let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage().without_tasks();
-        let Some(sys) = &mut self.sys else { return };
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        let now = Instant::now();
-        let secs = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
-        self.at = Some(now);
-
-        let mut groups: HashMap<String, Proc> = HashMap::new();
-        let mut seen = HashSet::with_capacity(self.seen.len());
-        for (pid, p) in sys.processes() {
-            let pid = pid.as_u32();
-            if pid == 0 {
-                continue;
-            }
-            seen.insert(pid);
-            let name = p.name().to_string_lossy().into_owned();
-            let group = groups.entry(name).or_insert_with_key(|n| Proc { name: n.clone(), ..Default::default() });
-            group.pids.push(pid);
-            group.mem += p.memory();
-            group.gpu += gpu_by_pid.get(&pid).copied().unwrap_or(0.0);
-            // The first reading of a process covers its whole life, not the interval.
-            if self.seen.contains(&pid) && secs > 0.0 {
-                group.cpu += p.cpu_usage() / self.cpus;
-                let io = p.disk_usage();
-                group.io_bps += (io.read_bytes + io.written_bytes) as f64 / secs;
-            }
-        }
-        self.seen = seen;
-        self.last = groups
-            .into_values()
-            .map(|mut g| {
-                g.cpu = g.cpu.min(100.0);
-                g.gpu = g.gpu.min(100.0);
-                g
-            })
-            .collect();
-    }
-}

@@ -6,6 +6,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke,
 use std::sync::atomic::Ordering;
 
 pub const WIDGET_SIZE: egui::Vec2 = vec2(272.0, 214.0);
+#[cfg(windows)]
 pub const STRIP_WIDTH: f32 = 300.0;
 
 pub fn mem_pct(s: &Snapshot) -> f32 {
@@ -43,8 +44,14 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
     // Three gauges.
     let gpu = snap.gpu.as_ref();
     let mem_note = bytes(snap.mem_used as f64);
+    // Temperature where the system gives it (macOS), clock speed otherwise.
+    let cpu_note = match snap.cpu_temp {
+        Some(t) => format!("{t:.0} °C"),
+        None if snap.cpu_ghz > 0.0 => format!("{} GHz", num(snap.cpu_ghz as f64, 1)),
+        None => "–".into(),
+    };
     let gauges = [
-        ("CPU", Some(snap.cpu), CPU, format!("{} GHz", num(snap.cpu_ghz as f64, 1)), MUTED),
+        ("CPU", Some(snap.cpu), CPU, cpu_note, snap.cpu_temp.map_or(MUTED, temp_color)),
         (
             "GPU",
             gpu.map(|g| g.load),
@@ -112,6 +119,7 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
     }
 }
 
+#[cfg(windows)]
 pub fn strip(ui: &mut Ui, shared: &Shared, light: bool) {
     let snap = shared.snap.lock().unwrap().clone();
     let rect = ui.ctx().viewport_rect();

@@ -1,21 +1,26 @@
 //! Pulso: a PC monitor with a panel, a floating widget and a taskbar strip.
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod charts;
 mod icon;
+#[cfg_attr(windows, path = "metrics/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "metrics/macos.rs")]
 mod metrics;
 mod model;
 mod overlay;
 mod panel;
+#[cfg_attr(windows, path = "platform/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+mod platform;
+mod sampling;
 mod theme;
-mod win;
 
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel};
 use model::{Settings, Shared};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tray_icon::menu::{ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 /// Set by the overlays; the root shows the native menu.
@@ -23,6 +28,7 @@ pub static MENU_REQUEST: AtomicBool = AtomicBool::new(false);
 static QUIT: AtomicBool = AtomicBool::new(false);
 
 const WIDGET_TITLE: &str = "Pulso widget";
+#[cfg(windows)]
 const STRIP_TITLE: &str = "Pulso barra";
 
 fn panel_id() -> ViewportId {
@@ -31,6 +37,7 @@ fn panel_id() -> ViewportId {
 fn widget_id() -> ViewportId {
     ViewportId::from_hash_of("widget")
 }
+#[cfg(windows)]
 fn strip_id() -> ViewportId {
     ViewportId::from_hash_of("strip")
 }
@@ -91,19 +98,22 @@ impl App {
         // Only the root: asking for a window that is closed would make eframe open an empty one.
         metrics::spawn(shared.clone(), move || c.request_repaint_of(ViewportId::ROOT));
 
-        let s = shared.clone();
-        win::keep_strip_on_top();
-        win::watch_taskbar(move || {
-            let s = s.settings.lock().unwrap();
-            s.strip.then_some(s.strip_screen)
-        });
+        #[cfg(windows)]
+        {
+            let s = shared.clone();
+            platform::keep_strip_on_top();
+            platform::watch_taskbar(move || {
+                let s = s.settings.lock().unwrap();
+                s.strip.then_some(s.strip_screen)
+            });
+        }
 
         // Reuse the saved place if that monitor still exists; otherwise the top right corner.
-        let ([_, top, right, _], scale) = win::work_area();
+        let ([_, top, right, _], scale) = platform::work_area();
         let saved = shared.settings.lock().unwrap().widget_pos;
         let center = overlay::WIDGET_SIZE / 2.0;
         let on_screen = |p: &[f32; 2]| {
-            win::monitor_at(((p[0] + center.x) * scale) as i32, ((p[1] + center.y) * scale) as i32).is_some()
+            platform::monitor_at(((p[0] + center.x) * scale) as i32, ((p[1] + center.y) * scale) as i32).is_some()
         };
         let corner = [right as f32 / scale - overlay::WIDGET_SIZE.x - 20.0, top as f32 / scale + 20.0];
         let widget_start = saved.filter(on_screen).unwrap_or(corner);
@@ -116,19 +126,34 @@ impl App {
         let samples = self.shared.history.lock().unwrap().pushed;
         let fresh = samples != self.painted;
         self.painted = samples;
-        let covered = if settings.hide_in_fullscreen { win::fullscreen_monitor() } else { None };
+        let covered = if settings.hide_in_fullscreen { platform::fullscreen_monitor() } else { None };
 
         if self.shared.panel_open.load(Ordering::Relaxed) {
+            // Centred in the space left by the taskbar, and never larger than it.
+            let ([l, t, r, b], scale) = platform::work_area();
+            let area = [l, t, r, b].map(|v| v as f32 / scale);
+            let (room_x, room_y) = (area[2] - area[0], area[3] - area[1]);
+            let (w, h) = (room_x.min(1240.0), (room_y - 16.0).min(800.0));
             let builder = ViewportBuilder::default()
                 .with_title("Pulso")
+                .with_position([area[0] + (room_x - w) / 2.0, area[1] + (room_y - h) / 2.0])
                 .with_icon(egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 })
-                .with_inner_size([1240.0, 800.0])
-                .with_min_inner_size([420.0, 420.0]);
+                .with_inner_size([w, h])
+                .with_min_inner_size([420.0, 420.0])
+                // macOS keeps its three buttons, drawn over our own top bar.
+                .with_fullsize_content_view(true)
+                .with_titlebar_shown(false)
+                .with_title_shown(false);
             let (shared, state) = (self.shared.clone(), self.panel.clone());
             ctx.show_viewport_deferred(panel_id(), builder, move |ui, _| {
                 panel::show(ui, &shared, &mut state.lock().unwrap());
             });
-            if fresh || self.shared.focus_panel.load(Ordering::Relaxed) {
+            let focus = self.shared.focus_panel.load(Ordering::Relaxed);
+            if focus {
+                // A minimized window is not painted, so it cannot restore itself.
+                platform::unminimize("Pulso");
+            }
+            if fresh || focus {
                 ctx.request_repaint_of(panel_id());
             }
         }
@@ -146,8 +171,8 @@ impl App {
 
         // Windows are dropped, not hidden, under full-screen apps: nothing is drawn during a game.
         let pos = settings.widget_pos.unwrap_or(self.widget_start);
-        let ppp = win::work_area().1;
-        let widget_monitor = win::monitor_at((pos[0] * ppp) as i32 + 40, (pos[1] * ppp) as i32 + 40);
+        let ppp = platform::work_area().1;
+        let widget_monitor = platform::monitor_at((pos[0] * ppp) as i32 + 40, (pos[1] * ppp) as i32 + 40);
         if settings.widget && (covered.is_none() || covered != widget_monitor) {
             let level = if settings.widget_on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
             let builder = overlay(WIDGET_TITLE)
@@ -159,31 +184,44 @@ impl App {
             if fresh {
                 ctx.request_repaint_of(widget_id());
             }
-            if let Some(h) = win::own_window(WIDGET_TITLE) {
-                win::make_overlay(h);
-            }
+            platform::make_overlay(WIDGET_TITLE);
         } else {
             // The next time it appears, it returns to where it was.
             self.widget_start = pos;
         }
 
-        let slot = win::strip_rect(overlay::STRIP_WIDTH, settings.strip_side, settings.strip_screen);
+        #[cfg(windows)]
+        self.strip(ctx, &settings, covered, fresh, overlay(STRIP_TITLE));
+    }
+
+    /// The meters over the taskbar. On macOS they are text next to the menu bar icon.
+    #[cfg(windows)]
+    fn strip(
+        &self,
+        ctx: &egui::Context,
+        settings: &Settings,
+        covered: Option<isize>,
+        fresh: bool,
+        overlay: ViewportBuilder,
+    ) {
+        let ppp = platform::work_area().1;
+        let slot = platform::strip_rect(overlay::STRIP_WIDTH, settings.strip_side, settings.strip_screen);
         if let Some(slot) = slot
             && settings.strip
-            && (covered.is_none() || covered != win::taskbar_monitor(settings.strip_screen))
+            && (covered.is_none() || covered != platform::taskbar_monitor(settings.strip_screen))
         {
-            let builder = overlay(STRIP_TITLE)
+            let builder = overlay
                 .with_inner_size([overlay::STRIP_WIDTH, (slot.bottom - slot.top) as f32 / ppp])
                 .with_position([slot.left as f32 / ppp, slot.top as f32 / ppp])
                 .with_window_level(WindowLevel::AlwaysOnTop);
-            let (shared, light) = (self.shared.clone(), win::light_taskbar());
+            let (shared, light) = (self.shared.clone(), platform::light_taskbar());
             ctx.show_viewport_deferred(strip_id(), builder, move |ui, _| overlay::strip(ui, &shared, light));
             if fresh {
                 ctx.request_repaint_of(strip_id());
             }
-            if let Some(h) = win::own_window(STRIP_TITLE) {
-                win::make_overlay(h);
-                win::place_strip(h, slot, settings.strip_screen);
+            platform::make_overlay(STRIP_TITLE);
+            if let Some(h) = platform::own_window(STRIP_TITLE) {
+                platform::place_strip(h, slot, settings.strip_screen);
             }
         }
     }
@@ -210,11 +248,22 @@ impl eframe::App for App {
             drop(s);
             let _ = tray.set_tooltip(Some(text));
         }
-        if MENU_REQUEST.swap(false, Ordering::Relaxed)
-            && let Some(h) = win::own_window(STRIP_TITLE).or_else(|| win::own_window(WIDGET_TITLE))
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = &self.tray
+            && self.frames % 4 == 0
         {
-            // SAFETY: the handle belongs to a live window of this thread.
-            unsafe { self.menu.show_context_menu_for_hwnd(h.0 as isize, None) };
+            let shown = self.shared.settings.lock().unwrap().strip.then(|| {
+                let s = self.shared.snap.lock().unwrap();
+                let gpu = s.gpu.as_ref().map(|g| format!("  GPU {}", theme::pct(g.load))).unwrap_or_default();
+                format!("CPU {}{gpu}  RAM {}", theme::pct(s.cpu), theme::pct(overlay::mem_pct(&s)))
+            });
+            tray.set_title(Some(shown.unwrap_or_default()));
+        }
+        if MENU_REQUEST.swap(false, Ordering::Relaxed) {
+            #[cfg(windows)]
+            platform::show_menu(&self.menu, &[STRIP_TITLE, WIDGET_TITLE]);
+            #[cfg(target_os = "macos")]
+            platform::show_menu(&self.menu, &[WIDGET_TITLE]);
         }
         ctx.request_repaint_after(Duration::from_millis(250));
     }
@@ -229,7 +278,7 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let shared = Arc::new(Shared::new(Settings::load()));
     let s = shared.clone();
-    if !win::single_instance(move || s.open_panel()) {
+    if !platform::single_instance(move || s.open_panel()) {
         return Ok(());
     }
     if !std::env::args().any(|a| a == "--segundo-plano") {
@@ -245,6 +294,12 @@ fn main() -> eframe::Result {
             .with_taskbar(false)
             .with_active(false),
         persist_window: false,
+        // Lives in the menu bar: no Dock icon.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|b| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            b.with_activation_policy(ActivationPolicy::Accessory);
+        })),
         ..Default::default()
     };
     eframe::run_native("Pulso", options, Box::new(|cc| Ok(Box::new(App::new(cc, shared)))))

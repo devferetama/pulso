@@ -2,8 +2,8 @@
 use crate::charts::{Chart, Line, chart, meter};
 use crate::model::*;
 use crate::overlay::{mem_pct, temp_color};
+use crate::platform;
 use crate::theme::*;
-use crate::win;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Rect, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
@@ -48,7 +48,7 @@ impl Default for PanelState {
             order: Vec::new(),
             kill: None,
             message: None,
-            autostart: win::autostart(),
+            autostart: platform::autostart(),
         }
     }
 }
@@ -90,11 +90,21 @@ pub fn show(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
     }
     let snap = shared.snap.lock().unwrap().clone();
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(PAGE).inner_margin(if ui.available_width() < 600.0 { 12 } else { 18 }))
-        .show(ui, |ui| {
-            header(ui, &snap, st);
-            ui.add_space(12.0);
+    platform::embed_title_bar("Pulso");
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(PAGE)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let wide = top_bar(ui, &snap, st);
+        let side = if ui.available_width() < 600.0 { 10 } else { 16 };
+        let margin = egui::Margin { left: side, right: side, top: 4, bottom: side };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            // Narrow windows move the status and the time range to a second line.
+            if !wide {
+                let size = vec2(ui.available_width(), 38.0);
+                let uptime = size.x >= 600.0;
+                let row = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, row, |ui| status(ui, &snap, st, uptime));
+                ui.add_space(8.0);
+            }
             match st.tab {
                 Tab::Summary => {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| summary(ui, shared, &snap, st.window));
@@ -105,62 +115,137 @@ pub fn show(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
                 }
             }
         });
+    });
     confirm_kill(ui, st);
 }
 
-fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
-    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(3).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(|ui| {
-            // Right-to-left layouts place the first item last; keep the reading order.
-            let mut options = options.to_vec();
-            if ui.layout().prefer_right_to_left() {
-                options.reverse();
-            }
-            for (v, label) in options {
-                let on = *value == v;
-                let text = RichText::new(label).size(13.5).color(if on { INK } else { MUTED });
-                let b = egui::Button::new(text)
-                    .fill(if on { RAISED } else { Color32::TRANSPARENT })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(8);
-                if ui.add(b).clicked() {
-                    *value = v;
+fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], fill: Color32) {
+    // A known height, so that the row centres it like the text beside it.
+    let layout = *ui.layout();
+    ui.allocate_ui_with_layout(vec2(0.0, 34.0), layout, |ui| {
+        egui::Frame::new().fill(fill).corner_radius(10).inner_margin(3).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            // `horizontal` centres a row of this height and only then grows downwards.
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.horizontal(|ui| {
+                // Right-to-left layouts place the first item last; keep the reading order.
+                let mut options = options.to_vec();
+                if ui.layout().prefer_right_to_left() {
+                    options.reverse();
                 }
-            }
+                for (v, label) in options {
+                    let on = *value == v;
+                    let text = RichText::new(label).size(13.5).color(if on { INK } else { MUTED });
+                    let b = egui::Button::new(text)
+                        .min_size(vec2(0.0, 28.0))
+                        .fill(if on { RAISED } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(8);
+                    if ui.add(b).clicked() {
+                        *value = v;
+                    }
+                }
+            });
         });
     });
 }
 
-fn header(ui: &mut Ui, s: &Snapshot, st: &mut PanelState) {
-    let width = ui.available_width();
-    let summary = st.tab == Tab::Summary;
-    // Narrow windows move the status and the time range to a second line.
-    let one_line = width >= 860.0;
-    let row = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(vec2(width, 38.0), row, |ui| {
-        if width >= 420.0 {
-            ui.label(RichText::new("Pulso").font(bold(22.0)));
-            ui.add_space(10.0);
+const BAR: f32 = 44.0;
+/// Room for our window buttons on the right (Windows) or the system's on the left (macOS).
+const BUTTON: f32 = 46.0;
+const RIGHT: f32 = if cfg!(windows) { BUTTON * 3.0 + 8.0 } else { 16.0 };
+const LEFT: f32 = if cfg!(windows) { 14.0 } else { 80.0 };
+
+/// The app's own title bar: name, tabs, status and window buttons in one strip with no edges.
+/// Returns whether the status fitted in it.
+fn top_bar(ui: &mut Ui, s: &Snapshot, st: &mut PanelState) -> bool {
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
+    // Registered first, so everything placed on top of it wins the click.
+    let drag = ui.interact(bar, ui.scope_id().with("bar"), Sense::click_and_drag());
+    if drag.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    if drag.double_clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
+
+    let wide = bar.width() >= 1000.0;
+    let inner = Rect::from_min_max(bar.min + vec2(LEFT, 0.0), bar.max - vec2(RIGHT, 0.0));
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+    let (mark, _) = row.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+    let line = crate::icon::PULSE.map(|(x, y)| mark.min + vec2(x, y) * 20.0 - vec2(0.0, 0.5));
+    row.painter().line(line.to_vec(), Stroke::new(2.0, CPU));
+    if bar.width() >= 560.0 {
+        row.label(RichText::new("Pulso").font(bold(14.5)));
+        row.add_space(8.0);
+    }
+    let tabs = [(Tab::Summary, "Resumen"), (Tab::Processes, "Procesos"), (Tab::Settings, "Ajustes")];
+    segmented(&mut row, &mut st.tab, &tabs, Color32::TRANSPARENT);
+    if wide {
+        row.add_space(8.0);
+        status(&mut row, s, st, bar.width() >= 1120.0);
+    }
+    #[cfg(windows)]
+    window_buttons(ui, bar, maximized);
+    wide
+}
+
+/// Minimize, maximize and close, flush with the top right corner like native ones.
+#[cfg(windows)]
+fn window_buttons(ui: &mut Ui, bar: Rect, maximized: bool) {
+    for i in 0..3 {
+        let left = bar.right() - BUTTON * (3 - i) as f32;
+        let r = Rect::from_min_size(pos2(left, bar.top()), vec2(BUTTON, 34.0));
+        let resp = ui.interact(r, ui.scope_id().with(("window", i)), Sense::click());
+        let mut hover = resp.hovered();
+        if i == 1 {
+            // Windows owns this one, so that pointing at it offers the snap layouts.
+            platform::set_maximize_button(r * ui.ctx().pixels_per_point());
+            hover |= platform::maximize_hovered();
         }
-        let tabs = [(Tab::Summary, "Resumen"), (Tab::Processes, "Procesos"), (Tab::Settings, "Ajustes")];
-        segmented(ui, &mut st.tab, &tabs);
-        if one_line {
-            ui.add_space(8.0);
-            header_info(ui, s, st, summary, width >= 1120.0);
+        let close = i == 2;
+        if hover {
+            let fill = if close { Color32::from_rgb(196, 43, 28) } else { Color32::from_white_alpha(22) };
+            ui.painter().rect_filled(r, 0.0, fill);
         }
-    });
-    if !one_line {
-        ui.add_space(6.0);
-        ui.allocate_ui_with_layout(vec2(width, 38.0), row, |ui| header_info(ui, s, st, summary, width >= 640.0));
+        let stroke = Stroke::new(1.0, if hover { INK } else { MUTED });
+        let c = ui.painter();
+        let c = pos2(c.round_to_pixel_center(r.center().x), c.round_to_pixel_center(r.center().y));
+        let p = ui.painter();
+        let square = |at: egui::Pos2, size: f32| {
+            p.rect_stroke(Rect::from_center_size(at, vec2(size, size)), 1.5, stroke, egui::StrokeKind::Middle);
+        };
+        match i {
+            0 => drop(p.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], stroke)),
+            1 if maximized => {
+                square(c + vec2(-1.0, 1.0), 8.0);
+                p.line(vec![c + vec2(-2.0, -5.0), c + vec2(5.0, -5.0), c + vec2(5.0, 2.0)], stroke);
+            }
+            1 => square(c, 10.0),
+            _ => {
+                p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], stroke);
+                p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+            }
+        }
+        if resp.clicked() {
+            ui.ctx().send_viewport_cmd(match i {
+                0 => ViewportCommand::Minimized(true),
+                1 => ViewportCommand::Maximized(!maximized),
+                _ => ViewportCommand::Close,
+            });
+        }
     }
 }
 
-fn header_info(ui: &mut Ui, s: &Snapshot, st: &mut PanelState, ranges: bool, uptime: bool) {
+/// The alert summary, the time the PC has been on and, in the summary, the time range.
+fn status(ui: &mut Ui, s: &Snapshot, st: &mut PanelState, uptime: bool) {
+    let ranges = st.tab == Tab::Summary;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ranges {
             let ranges = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 h")];
-            segmented(ui, &mut st.window, &ranges);
+            segmented(ui, &mut st.window, &ranges, CARD);
             ui.add_space(8.0);
         }
         if uptime {
@@ -211,6 +296,9 @@ fn legend(ui: &Ui, at: egui::Pos2, name: &str, value: String, color: Color32) ->
     let n = p.text(at + vec2(13.0, 0.0), Align2::LEFT_CENTER, name, font(12.5), MUTED);
     p.text(pos2(n.right() + 6.0, at.y), Align2::LEFT_CENTER, value, bold(15.0), INK).right()
 }
+
+/// What the second memory figure means on each system.
+const COMMIT: &str = if cfg!(windows) { "Comprometida" } else { "Intercambio" };
 
 const GAP: f32 = 12.0;
 const VOLUME_ROW: f32 = 38.0;
@@ -287,7 +375,16 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
             "Procesador",
             s.cpu_name.as_str(),
             pct(s.cpu),
-            format!("{} GHz   {} procesos   {} hilos", num(s.cpu_ghz as f64, 2), s.process_count, s.threads),
+            [
+                s.cpu_temp.map(|t| format!("{t:.0} °C")),
+                (s.cpu_ghz > 0.0).then(|| format!("{} GHz", num(s.cpu_ghz as f64, 2))),
+                Some(format!("{} procesos", s.process_count)),
+                (s.threads > 0).then(|| format!("{} hilos", s.threads)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("   "),
             line("CPU", CPU, Series::Cpu),
         ),
         (
@@ -297,6 +394,7 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
             [
                 gpu.temp.map(|t| format!("{t:.0} °C")),
                 gpu.power_w.map(|w| format!("{w:.0} W")),
+                (gpu.mem_total == 0 && gpu.mem_used > 0).then(|| format!("Memoria {}", bytes(gpu.mem_used as f64))),
                 (gpu.mem_total > 0)
                     .then(|| format!("VRAM {} de {}", bytes(gpu.mem_used as f64), bytes(gpu.mem_total as f64))),
             ]
@@ -310,7 +408,7 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
             "Memoria",
             mem_detail.as_str(),
             pct(mem_pct(s)),
-            format!("Comprometida {} de {}", bytes(s.commit_used as f64), bytes(s.commit_limit as f64)),
+            format!("{COMMIT} {} de {}", bytes(s.commit_used as f64), bytes(s.commit_limit as f64)),
             line("RAM", MEM, Series::Mem),
         ),
     ];
@@ -335,7 +433,12 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
         ),
         (
             "Discos",
-            s.disks.iter().map(|d| format!("{} {}", d.letters, pct(d.active))).collect::<Vec<_>>().join("   "),
+            s.disks
+                .iter()
+                .filter(|d| !d.active.is_nan())
+                .map(|d| format!("{} {}", d.letters, pct(d.active)))
+                .collect::<Vec<_>>()
+                .join("   "),
             [("Lectura", read, READ, Series::Read), ("Escritura", write, WRITE, Series::Write)],
         ),
     ];
@@ -408,6 +511,13 @@ type SensorRow = (String, String, Color32);
 
 fn sensor_rows(s: &Snapshot) -> Vec<SensorRow> {
     let mut rows: Vec<SensorRow> = Vec::new();
+    if let Some(t) = s.cpu_temp {
+        let color = match temp_color(t) {
+            MUTED => INK,
+            c => c,
+        };
+        rows.push(("CPU".into(), format!("{t:.0} °C"), color));
+    }
     if let Some(g) = &s.gpu {
         let mut add = |n: &str, v: Option<String>, c| {
             if let Some(v) = v {
@@ -608,7 +718,7 @@ fn confirm_kill(ui: &mut Ui, st: &mut PanelState) {
                 )
                 .clicked()
             {
-                let failed = win::kill(&p.pids);
+                let failed = platform::kill(&p.pids);
                 st.message = Some(match failed {
                     0 => format!("{} finalizado.", p.name),
                     f if f == n => format!("Windows no permitió finalizar {}.", p.name),
@@ -649,10 +759,11 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
             });
         });
     });
+    #[cfg(windows)]
     group(ui, "Barra de tareas", &mut |ui| {
         ui.checkbox(&mut s.strip, "Mostrar los medidores en la barra de tareas");
         ui.add_enabled_ui(s.strip, |ui| {
-            let screens = win::taskbar_count();
+            let screens = platform::taskbar_count();
             if screens > 1 {
                 ui.horizontal(|ui| {
                     ui.label("Pantalla");
@@ -670,16 +781,31 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         });
         ui.label(RichText::new("Usan un espacio libre de la barra. Si no queda ninguno, se ocultan.").color(MUTED));
     });
+    #[cfg(target_os = "macos")]
+    group(ui, "Barra de menús", &mut |ui| {
+        ui.checkbox(&mut s.strip, "Mostrar CPU, GPU y RAM junto al icono");
+    });
     group(ui, "General", &mut |ui| {
-        if ui.checkbox(&mut st.autostart, "Abrir Pulso al iniciar Windows").changed() {
-            win::set_autostart(st.autostart);
-            st.autostart = win::autostart();
+        if ui
+            .checkbox(
+                &mut st.autostart,
+                if cfg!(windows) { "Abrir Pulso al iniciar Windows" } else { "Abrir Pulso al iniciar sesión" },
+            )
+            .changed()
+        {
+            platform::set_autostart(st.autostart);
+            st.autostart = platform::autostart();
         }
+        #[cfg(windows)]
         ui.checkbox(&mut s.hide_in_fullscreen, "Ocultar widget y medidores con juegos o videos a pantalla completa");
         ui.checkbox(&mut s.ping, "Medir la latencia de Internet (un ping a 1.1.1.1 cada 5 segundos)");
     });
     ui.add(egui::Label::new(
-        RichText::new("Cerrar esta ventana no cierra Pulso: sigue en la bandeja, junto al reloj. Para salir, haz clic derecho en su icono.")
+        RichText::new(if cfg!(windows) {
+            "Cerrar esta ventana no cierra Pulso: sigue en la bandeja, junto al reloj. Para salir, haz clic derecho en su icono."
+        } else {
+            "Cerrar esta ventana no cierra Pulso: sigue en la barra de menús, arriba. Para salir, haz clic derecho en su icono."
+        })
             .color(MUTED),
     ).wrap());
     shared.edit(|current| {

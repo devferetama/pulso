@@ -32,19 +32,37 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+/// Segoe UI, regular and semibold.
+#[cfg(windows)]
+fn system_fonts() -> (Option<FontData>, Option<FontData>) {
+    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let load = |file: &str| std::fs::read(format!("{dir}\\Fonts\\{file}")).ok().map(FontData::from_owned);
+    (load("segoeui.ttf"), load("seguisb.ttf"))
+}
+
+/// San Francisco is one variable font; the weight is chosen on its axis.
+#[cfg(target_os = "macos")]
+fn system_fonts() -> (Option<FontData>, Option<FontData>) {
+    use egui::epaint::text::{FontTweak, VariationCoords};
+    let load = |weight: f32| {
+        let coords = VariationCoords::new([(b"wght", weight)]);
+        let bytes = std::fs::read("/System/Library/Fonts/SFNS.ttf").ok()?;
+        Some(FontData::from_owned(bytes).tweak(FontTweak { coords, ..Default::default() }))
+    };
+    (load(400.0), load(600.0))
+}
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let mut bold_stack = fonts.families[&FontFamily::Proportional].clone();
-    for (name, file, is_bold) in [("segoe", "segoeui.ttf", false), ("segoe-sb", "seguisb.ttf", true)] {
-        if let Ok(bytes) = std::fs::read(format!("{dir}\\Fonts\\{file}")) {
-            fonts.font_data.insert(name.into(), FontData::from_owned(bytes).into());
-            if is_bold {
-                bold_stack.insert(0, name.into());
-            } else {
-                fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, name.into());
-            }
-        }
+    let (regular, bold) = system_fonts();
+    if let Some(f) = regular {
+        fonts.font_data.insert("system".into(), f.into());
+        fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "system".into());
+    }
+    if let Some(f) = bold {
+        fonts.font_data.insert("system-bold".into(), f.into());
+        bold_stack.insert(0, "system-bold".into());
     }
     fonts.families.insert(FontFamily::Name("bold".into()), bold_stack);
     ctx.set_fonts(fonts);

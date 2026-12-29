@@ -1,6 +1,7 @@
 //! The app icon, drawn in code so the window, the tray and the .exe share it.
 
-const PULSE: [(f32, f32); 7] =
+/// The pulse line, in a unit square.
+pub const PULSE: [(f32, f32); 7] =
     [(0.14, 0.54), (0.32, 0.54), (0.42, 0.26), (0.55, 0.78), (0.65, 0.44), (0.71, 0.54), (0.86, 0.54)];
 
 /// RGBA pixels, top row first.

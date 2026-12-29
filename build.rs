@@ -1,7 +1,9 @@
+#[cfg(windows)]
 #[path = "src/icon.rs"]
 mod icon;
 
 /// An .ico file with 32-bit BMP entries.
+#[cfg(windows)]
 fn ico(sizes: &[u32]) -> Vec<u8> {
     let (mut dir, mut body) = (Vec::new(), Vec::new());
     dir.extend([0, 0, 1, 0]);
@@ -30,6 +32,14 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
+    #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        windows_resources();
+    }
+}
+
+#[cfg(windows)]
+fn windows_resources() {
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("pulso.ico");
     std::fs::write(&path, ico(&[16, 24, 32, 48, 256])).unwrap();
     winresource::WindowsResource::new()

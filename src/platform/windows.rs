@@ -1,8 +1,9 @@
 //! Small Win32 helpers: taskbar placement, full-screen detection, autostart, single instance.
 use crate::model::StripSide;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
+use tray_icon::menu::{ContextMenu, Menu};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
@@ -11,7 +12,8 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
@@ -109,7 +111,8 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, 
 }
 
 /// Turns one of our windows into an overlay. Cheap to call repeatedly.
-pub fn make_overlay(hwnd: HWND) {
+pub fn make_overlay(title: &str) {
+    let Some(hwnd) = own_window(title) else { return };
     unsafe {
         // A window property marks the windows already done; it disappears with the window.
         let mark = w!("PulsoOverlay");
@@ -127,6 +130,135 @@ pub fn make_overlay(hwnd: HWND) {
         }
         let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+    }
+}
+
+/// The panel's maximize button in client pixels, and whether the pointer is on it.
+static MAX_BUTTON: Mutex<[i32; 4]> = Mutex::new([0; 4]);
+static MAX_HOVER: AtomicBool = AtomicBool::new(false);
+/// The window that already has the app's own title bar.
+static EMBEDDED: AtomicIsize = AtomicIsize::new(0);
+
+pub fn set_maximize_button(r: eframe::egui::Rect) {
+    *MAX_BUTTON.lock().unwrap() = [r.left(), r.top(), r.right(), r.bottom()].map(|v| v as i32);
+}
+
+pub fn maximize_hovered() -> bool {
+    MAX_HOVER.load(Ordering::Relaxed)
+}
+
+/// Thickness of the resize border.
+fn border(h: HWND) -> i32 {
+    unsafe {
+        let dpi = GetDpiForWindow(h);
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+/// Gives the native title bar's space to the app. The window keeps its native frame, so the
+/// shadow, round corners, resizing, snapping and animations stay those of Windows.
+unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    let hover = |on: bool| {
+        if MAX_HOVER.swap(on, Ordering::Relaxed) != on {
+            unsafe {
+                let _ = InvalidateRect(Some(h), None, false);
+            }
+        }
+    };
+    let on_max = w.0 as u32 == HTMAXBUTTON;
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE if w.0 != 0 => {
+                // SAFETY: with wparam set, Windows passes a valid NCCALCSIZE_PARAMS.
+                let params = l.0 as *mut NCCALCSIZE_PARAMS;
+                let top = (*params).rgrc[0].top;
+                let result = DefSubclassProc(h, msg, w, l);
+                // A maximized window extends past the screen by its border.
+                (*params).rgrc[0].top = top + if IsZoomed(h).as_bool() { border(h) } else { 0 };
+                result
+            }
+            WM_NCDESTROY => {
+                EMBEDDED.store(0, Ordering::Relaxed);
+                DefSubclassProc(h, msg, w, l)
+            }
+            WM_NCHITTEST => {
+                let result = DefSubclassProc(h, msg, w, l);
+                if result.0 as u32 != HTCLIENT {
+                    return result;
+                }
+                let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+                let _ = ScreenToClient(h, &mut p);
+                let b = *MAX_BUTTON.lock().unwrap();
+                if !IsZoomed(h).as_bool() && p.y < border(h) {
+                    LRESULT(HTTOP as isize)
+                } else if p.x >= b[0] && p.x < b[2] && p.y >= b[1] && p.y < b[3] {
+                    LRESULT(HTMAXBUTTON as isize)
+                } else {
+                    result
+                }
+            }
+            WM_NCMOUSEMOVE => {
+                hover(on_max);
+                if on_max {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: h,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut track);
+                }
+                DefSubclassProc(h, msg, w, l)
+            }
+            WM_NCMOUSELEAVE | WM_MOUSEMOVE => {
+                hover(false);
+                DefSubclassProc(h, msg, w, l)
+            }
+            // The default handler would draw an old-style button here.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if on_max => LRESULT(0),
+            WM_NCLBUTTONUP if on_max => {
+                hover(false);
+                let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+                LRESULT(0)
+            }
+            _ => DefSubclassProc(h, msg, w, l),
+        }
+    }
+}
+
+/// Brings back a window that is minimized; otherwise does nothing.
+pub fn unminimize(title: &str) {
+    if let Some(h) = own_window(title) {
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+        }
+    }
+}
+
+/// Replaces the native title bar of the panel with the app's own. Cheap to call repeatedly.
+pub fn embed_title_bar(title: &str) {
+    if EMBEDDED.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let Some(hwnd) = own_window(title) else { return };
+    EMBEDDED.store(hwnd.0 as isize, Ordering::Relaxed);
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(panel_proc), 2, 0);
+        // COLORREF is 0x00BBGGRR; the same line colour used inside the app.
+        let line: u32 = 0x003c302a;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &line as *const _ as *const _, 4);
+        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+    }
+}
+
+/// Opens the menu at the pointer, owned by the first of these windows that exists.
+pub fn show_menu(menu: &Menu, titles: &[&str]) {
+    if let Some(h) = titles.iter().find_map(|t| own_window(t)) {
+        // SAFETY: the handle belongs to a live window of this thread.
+        unsafe { menu.show_context_menu_for_hwnd(h.0 as isize, None) };
     }
 }
 

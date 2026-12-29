@@ -2,6 +2,9 @@
 
 Monitor del PC para Windows, en Rust: panel con gráficos, widget flotante y medidores en la barra de tareas.
 
+La versión para macOS está en pausa: el código compila en revisión (`cargo check`), pero aún no se ha ejecutado en un Mac.
+Para probarla ahí: `cargo run --release`.
+
 ## Uso
 
 - **Panel:** clic en el icono de la bandeja o en los medidores, o doble clic en el widget.
@@ -22,12 +25,13 @@ cargo run --release --example probe   # imprime las métricas en consola
 
 | Archivo | Contenido |
 |---|---|
-| `src/metrics.rs` | Recolección (PDH, DXGI, ADL de AMD, discos, red, procesos) |
+| `src/metrics/` | Recolección de cada sistema (Windows: PDH, DXGI, ADL de AMD; macOS: IOKit) |
+| `src/sampling.rs` | Ciclo de muestreo y lista de procesos, comunes a ambos |
 | `src/model.rs` | Datos compartidos, historial de 1 hora y ajustes |
-| `src/panel.rs` | Panel: resumen, procesos y ajustes |
+| `src/panel.rs` | Panel: barra superior, resumen, procesos y ajustes |
 | `src/overlay.rs` | Widget y medidores de la barra |
 | `src/charts.rs` | Gráficos |
-| `src/win.rs` | Barra de tareas, pantalla completa, inicio con Windows |
+| `src/platform/` | Ventanas y funciones propias de cada sistema (barra superior, barra de tareas, inicio automático) |
 
 ## Límites
 

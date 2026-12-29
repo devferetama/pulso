@@ -1,20 +1,32 @@
 //! Runs the collector for a few seconds and prints what it sees and what it costs.
 //! `cargo run --example probe -- [seconds]`
-#[path = "../src/metrics.rs"]
+#[cfg_attr(windows, path = "../src/metrics/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "../src/metrics/macos.rs")]
 mod metrics;
 #[allow(dead_code)]
 #[path = "../src/model.rs"]
 mod model;
+#[path = "../src/sampling.rs"]
+mod sampling;
 
 use model::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::FILETIME;
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
+#[cfg(target_os = "macos")]
 fn cpu_time_ms() -> f64 {
+    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
+    let ms = |t: libc::timeval| t.tv_sec as f64 * 1000.0 + t.tv_usec as f64 / 1000.0;
+    ms(u.ru_utime) + ms(u.ru_stime)
+}
+
+#[cfg(windows)]
+fn cpu_time_ms() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     let (mut c, mut e, mut k, mut u) =
         (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
     if unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.is_err() {
@@ -30,7 +42,7 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     let start = Instant::now();
     metrics::spawn(shared.clone(), move || {
-        let _ = tx.send(metrics::COLLECT_US.load(Ordering::Relaxed));
+        let _ = tx.send(sampling::COLLECT_US.load(Ordering::Relaxed));
     });
 
     let mut times = Vec::new();

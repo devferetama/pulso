@@ -14,11 +14,15 @@ pub struct Snapshot {
     /// Percent, 0..=100, matching Task Manager (utility, capped at 100).
     pub cpu: f32,
     pub cores: Vec<f32>,
+    /// 0 when the system does not report it.
     pub cpu_ghz: f32,
+    pub cpu_temp: Option<f32>,
+    /// 0 when the system does not report it.
     pub threads: u32,
     pub process_count: u32,
     pub mem_used: u64,
     pub mem_total: u64,
+    /// Committed memory on Windows, swap on macOS.
     pub commit_used: u64,
     pub commit_limit: u64,
     pub gpu: Option<Gpu>,
@@ -42,6 +46,7 @@ pub struct Gpu {
     pub name: String,
     pub load: f32,
     pub mem_used: u64,
+    /// 0 when it is shared with the system (Apple Silicon).
     pub mem_total: u64,
     pub temp: Option<f32>,
     pub hotspot: Option<f32>,
@@ -56,6 +61,7 @@ pub struct Disk {
     /// Drive letters, e.g. "C: D:".
     pub letters: String,
     pub model: String,
+    /// Percent of time busy; NaN when the system does not report it.
     pub active: f32,
     pub read_bps: f64,
     pub write_bps: f64,
@@ -171,9 +177,17 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Portable: the file lives next to the executable.
+    /// Portable on Windows: the file lives next to the executable.
+    #[cfg(windows)]
     fn path() -> Option<PathBuf> {
         Some(std::env::current_exe().ok()?.with_file_name("pulso.json"))
+    }
+    /// Writing inside a macOS app bundle would break its signature.
+    #[cfg(target_os = "macos")]
+    fn path() -> Option<PathBuf> {
+        let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Pulso");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir.join("pulso.json"))
     }
     pub fn load() -> Self {
         Self::path()
