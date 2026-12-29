@@ -13,7 +13,9 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
@@ -100,6 +102,11 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, 
                 }
                 LRESULT(0)
             }
+            // The move loop swallows the release; without it the button would seem held forever.
+            WM_EXITSIZEMOVE => {
+                let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+                DefSubclassProc(h, msg, w, l)
+            }
             // The client area is the whole window: no leftover border line.
             WM_NCCALCSIZE if w.0 != 0 => LRESULT(0),
             WM_NCPAINT => LRESULT(0),
@@ -130,6 +137,16 @@ pub fn make_overlay(title: &str) {
         }
         let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+    }
+}
+
+/// Moves an overlay with the pointer until the button is released.
+pub fn drag_overlay(title: &str) {
+    if let Some(h) = own_window(title) {
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = PostMessageW(Some(h), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+        }
     }
 }
 

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pulso: mira qué está haciendo tu PC</title>
+<meta name="description" content="Procesador, gráfica, memoria, red y discos en vivo. En una ventana, flotando en el escritorio o en la barra de tareas. Gratis, para Windows.">
+<meta name="theme-color" content="#0d1015">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="es_CL">
+<meta property="og:url" content="https://media.ardenivo.com/pulso/">
+<meta property="og:title" content="Pulso: mira qué está haciendo tu PC">
+<meta property="og:description" content="Procesador, gráfica, memoria, red y discos en vivo. Gratis, para Windows.">
+<meta property="og:image" content="https://media.ardenivo.com/pulso/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="page">
+  <section class="intro">
+    <p class="name">
+      <svg class="beat" viewBox="0 0 640 320" fill="none" aria-hidden="true">
+        <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="640"><stop stop-color="#4aa0ff"/><stop offset="1" stop-color="#14d6aa"/></linearGradient></defs>
+        <path class="trace" d="M20 175H175L245 30L345 290L420 110L465 175H620"/>
+        <path class="live" pathLength="100" d="M20 175H175L245 30L345 290L420 110L465 175H620"/>
+      </svg>
+      Pulso
+    </p>
+    <div>
+      <h1>Mira qué está haciendo tu PC</h1>
+      <p class="lead">Procesador, gráfica, memoria, red y discos en vivo. En una ventana, flotando en el escritorio o en la barra de tareas.</p>
+      <p class="phone">Pulso es para PC. Desde tu computador entra a <b>media.ardenivo.com/pulso</b></p>
+      <a class="button" id="get" href="/descargas/Pulso.exe" download>Descargar para Windows</a>
+      <p class="fact">Gratis, 6,2 MB. No se instala: lo abres y listo.</p>
+      <p class="fact" id="mac" hidden>¿Tienes Mac? <a href="/descargas/Pulso-mac.zip" download>Descarga la versión para Mac</a> (Apple Silicon). La primera vez, ábrela desde Ajustes del Sistema, Privacidad y seguridad, Abrir igualmente.</p>
+    </div>
+    <div class="notes">
+      <p><b>Al abrirlo por primera vez</b>, Windows puede mostrar un aviso azul porque la app no tiene firma digital. Haz clic en <b>Más información</b> y luego en <b>Ejecutar de todas formas</b>.</p>
+      <p>Probado en Windows 11 de 64 bits. La temperatura de la gráfica solo se ve con tarjetas AMD. Pulso no envía tus datos a ninguna parte.</p>
+    </div>
+  </section>
+
+  <section class="desk" id="desk" aria-label="Pulso en un escritorio de ejemplo">
+    <img class="panel" src="panel.webp" width="1612" height="1079" alt="Panel de Pulso con gráficos de procesador, gráfica, memoria, red, discos, sensores y los programas que más consumen">
+    <div class="widget" id="widget">
+      <img src="widget.webp" width="816" height="642" draggable="false" alt="Widget de Pulso con anillos de CPU, GPU y RAM">
+      <span class="hint" id="hint">Muéveme</span>
+    </div>
+    <div class="taskbar">
+      <img src="strip.webp" width="900" height="144" alt="Medidores de CPU, GPU, RAM y red en la barra de tareas">
+      <span id="clock">21:40</span>
+    </div>
+  </section>
+</main>
+<div class="sticky" id="sticky" hidden>
+  <b>Pulso</b><a class="button" href="/descargas/Pulso.exe" download>Descargar para Windows</a>
+</div>
+<script src="app.js" defer></script>
+</body>
+</html>

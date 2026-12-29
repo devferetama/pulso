@@ -3,7 +3,9 @@
 Monitor del PC para Windows, en Rust: panel con gráficos, widget flotante y medidores en la barra de tareas.
 
 La versión para macOS está en pausa: el código compila en revisión (`cargo check`), pero aún no se ha ejecutado en un Mac.
-Para probarla ahí: `cargo run --release`.
+Para probarla ahí: `cargo run --release`. `scripts/mac.sh` arma `Pulso.app` y `scripts/mac.sh subir` la publica.
+
+Página de descarga: https://media.ardenivo.com/pulso/ (código en `web/`; sus imágenes salen de `cargo run --release --example capturas -- <carpeta>`, con datos inventados).
 
 ## Uso
 

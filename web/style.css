@@ -1,0 +1,93 @@
+:root {
+  --page: #0d1015; --card: #161a22; --line: #2a303c; --ink: #eef1f6; --soft: #c3cad6; --muted: #98a1b0; --cpu: #338ced;
+  --bar: 58px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { background: var(--page); color: var(--ink); font: 1.0625rem/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+img { display: block; max-width: 100%; height: auto; }
+
+.intro { padding: 1.75rem 1.5rem 2.5rem; display: grid; gap: 1.75rem; }
+.name, h1 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+.name { display: flex; align-items: center; gap: .7rem; font-size: 1.9rem; font-weight: 650; letter-spacing: -.02em; }
+h1 { font-size: clamp(2.6rem, 11vw, 4rem); line-height: 1; letter-spacing: -.035em; font-weight: 700; text-wrap: balance; }
+.lead { margin: 1.25rem 0 1.75rem; font-size: 1.2rem; color: var(--soft); max-width: 36ch; text-wrap: pretty; }
+.fact { margin-top: .9rem; color: var(--muted); }
+.fact a { color: #7db8fa; }
+.notes { display: grid; gap: .7rem; font-size: .95rem; color: var(--muted); max-width: 58ch; }
+.notes b { color: var(--soft); font-weight: 600; }
+.button {
+  display: inline-block; padding: 1.05rem 1.9rem; border-radius: 14px; background: var(--cpu); color: #06101d;
+  font-weight: 700; font-size: 1.2rem; text-align: center; text-decoration: none; transition: background .15s, transform .15s;
+}
+.button:hover { background: #5aa6f7; transform: translateY(-2px); }
+.button:active { transform: none; }
+a:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+.phone { display: none; }
+
+/* The pulse: a faint trace, with a bright stretch that travels along it. */
+.beat { width: 92px; }
+.beat path { stroke: url(#g); stroke-width: 34; stroke-linecap: round; stroke-linejoin: round; }
+.trace { opacity: .25; }
+.live { stroke-dasharray: 38 110; animation: beat 2.6s cubic-bezier(.45, .1, .4, .95) infinite; }
+@keyframes beat { from { stroke-dashoffset: 42; } to { stroke-dashoffset: -106; } }
+
+/* A desktop with the three forms of Pulso in place. */
+.desk {
+  position: relative; overflow: hidden; padding: 1rem 1rem calc(var(--bar) + 7.5rem);
+  background: linear-gradient(150deg, #17426f 0%, #1b6a72 50%, #c9743d 100%);
+}
+.panel { border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 30px 70px #0008; }
+.widget { position: absolute; right: 1rem; bottom: calc(var(--bar) + 1rem); width: 190px; cursor: grab; touch-action: none; user-select: none; filter: drop-shadow(0 14px 24px #000a); }
+.widget.held { cursor: grabbing; }
+.hint { position: absolute; right: calc(100% + .7rem); top: 50%; translate: 0 -50%; padding: .3rem .8rem; border-radius: 99px; background: var(--ink); color: var(--page); font-weight: 650; font-size: .95rem; transition: opacity .3s; }
+.taskbar { position: absolute; inset: auto 0 0; height: var(--bar); padding: 0 1.2rem 0 .6rem; background: #1b1d22; display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: .95rem; font-variant-numeric: tabular-nums; }
+.taskbar img { height: 52px; width: auto; min-width: 0; object-fit: contain; object-position: left; }
+
+/* Appears when the main button is out of sight. */
+.sticky { position: fixed; z-index: 5; inset: auto 0 0; padding: .7rem 1rem calc(.7rem + env(safe-area-inset-bottom)); background: var(--page); border-top: 1px solid var(--line); }
+.sticky b { display: none; }
+.sticky .button { display: block; padding: .8rem 1.5rem; font-size: 1.1rem; }
+
+@media (max-width: 999px) {
+  .button { display: block; }
+  /* Room so that the fixed button never covers the taskbar. */
+  body { padding-bottom: 5rem; }
+}
+@media (min-width: 700px) {
+  .intro { padding-inline: clamp(1.5rem, 3vw, 4rem); }
+  .widget { width: clamp(220px, 19vw, 340px); }
+}
+@media (min-width: 1000px) {
+  .page { display: grid; grid-template-columns: minmax(380px, 31vw) 1fr; min-height: 100dvh; }
+  .intro { align-content: space-between; padding-block: clamp(1.5rem, 4vh, 3rem); }
+  h1 { font-size: clamp(2.8rem, min(4.6vw, 9vh), 6rem); }
+  .lead { font-size: clamp(1.1rem, 1.35vw, 1.6rem); }
+  .desk { padding: 0; min-height: 600px; }
+  /* As large as the space above the taskbar allows. */
+  .panel { position: absolute; left: 4%; top: 4vh; width: min(92%, (100dvh - var(--bar) - 9vh) * 1.494); }
+  .widget { right: 2.5%; bottom: calc(var(--bar) + 2.5vh); }
+  .sticky { inset: 0 0 auto; border: 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; padding: .6rem 3vw; }
+  .sticky b { display: block; font-size: 1.3rem; }
+}
+/* Laptops: the same single screen with less height. */
+@media (min-width: 1000px) and (max-height: 800px) {
+  .intro { gap: 1rem; padding-block: 1.1rem; }
+  .name { font-size: 1.5rem; }
+  .beat { width: 72px; }
+  h1 { font-size: clamp(2.3rem, 7.4vh, 3.6rem); text-wrap: wrap; }
+  .lead { margin: .9rem 0 1.1rem; font-size: 1.05rem; }
+  .button { padding: .85rem 1.6rem; font-size: 1.1rem; }
+  .fact { margin-top: .6rem; font-size: .95rem; }
+  .notes { gap: .4rem; font-size: .85rem; line-height: 1.4; }
+  .desk { min-height: 0; }
+}
+/* Phones and tablets cannot run it: say so before offering the file. */
+@media (hover: none) and (pointer: coarse) {
+  .phone { display: block; margin: 0 0 1.25rem; padding: .9rem 1.1rem; border-radius: 12px; background: var(--card); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live { animation: none; stroke-dasharray: none; }
+  .button { transition: none; }
+}

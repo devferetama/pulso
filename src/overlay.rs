@@ -2,7 +2,7 @@
 use crate::charts::{self, area};
 use crate::model::*;
 use crate::theme::*;
-use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::atomic::Ordering;
 
 pub const WIDGET_SIZE: egui::Vec2 = vec2(272.0, 214.0);
@@ -98,7 +98,11 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
     }
 
     if !settings.widget_locked && resp.drag_started_by(egui::PointerButton::Primary) {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        // egui only drags focused windows, and on Windows the widget never takes the focus.
+        #[cfg(windows)]
+        crate::platform::drag_overlay(crate::WIDGET_TITLE);
+        #[cfg(not(windows))]
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
     if resp.double_clicked() {
         shared.open_panel();
