@@ -68,7 +68,7 @@ pub fn alerts(s: &Snapshot) -> Vec<String> {
     }
     for d in &s.disks {
         if let Some(t) = d.temp.filter(|t| *t >= 70.0) {
-            out.push(format!("Disco {} a {t:.0} °C", d.letters));
+            out.push(format!("{} a {t:.0} °C", format!("Disco {}", d.letters).trim_end()));
         }
     }
     for v in &s.volumes {
@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
     }
     let snap = shared.snap.lock().unwrap().clone();
-    platform::embed_title_bar("Pulso");
+    platform::embed_title_bar("Pulso", BAR);
     egui::CentralPanel::default().frame(egui::Frame::new().fill(PAGE)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let wide = top_bar(ui, &snap, st);
@@ -299,6 +299,10 @@ fn legend(ui: &Ui, at: egui::Pos2, name: &str, value: String, color: Color32) ->
 
 /// What the second memory figure means on each system.
 const COMMIT: &str = if cfg!(windows) { "Comprometida" } else { "Intercambio" };
+
+/// macOS does not report GPU use per process.
+const GPU_COLUMN: bool = cfg!(windows);
+const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "macOS" };
 
 const GAP: f32 = 12.0;
 const VOLUME_ROW: f32 = 38.0;
@@ -603,7 +607,7 @@ fn processes(ui: &mut Ui, s: &Snapshot, st: &mut PanelState) {
     let full = card(ui, ui.available_rect_before_wrap());
     let w = full.width();
     // Narrow windows keep the columns that fit.
-    let shown = if w >= 640.0 {
+    let shown = if w >= 640.0 && GPU_COLUMN {
         4
     } else if w >= 480.0 {
         3
@@ -619,7 +623,8 @@ fn processes(ui: &mut Ui, s: &Snapshot, st: &mut PanelState) {
     let col = |i: usize| full.left() + w * edges[i];
     let heads =
         [(Sort::Name, "Programa"), (Sort::Cpu, "CPU"), (Sort::Mem, "RAM"), (Sort::Gpu, "GPU"), (Sort::Io, "E/S")];
-    for (i, (key, label)) in heads.into_iter().take(shown + 1).enumerate() {
+    let heads = heads.into_iter().filter(|(key, _)| GPU_COLUMN || *key != Sort::Gpu);
+    for (i, (key, label)) in heads.take(shown + 1).enumerate() {
         let on = st.sort == key;
         let align = if i == 0 { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
         let t = ui.painter().text(pos2(col(i), full.top()), align, label, bold(13.0), if on { INK } else { MUTED });
@@ -677,7 +682,8 @@ fn processes(ui: &mut Ui, s: &Snapshot, st: &mut PanelState) {
                 (p.gpu >= 0.05, format!("{}%", num(p.gpu as f64, 1)), p.gpu / 50.0, GPU),
                 (p.io_bps >= 1024.0, rate(p.io_bps as f32), (p.io_bps / 100e6) as f32, READ),
             ];
-            for (i, (some, text, heat, color)) in cells.into_iter().take(shown).enumerate() {
+            let cells = cells.into_iter().enumerate().filter(|(i, _)| GPU_COLUMN || *i != 2).map(|(_, c)| c);
+            for (i, (some, text, heat, color)) in cells.take(shown).enumerate() {
                 let right = pos2(col(i + 1), row.center().y);
                 let cell =
                     Rect::from_min_max(pos2(right.x - 78.0, row.top() + 3.0), pos2(right.x + 8.0, row.bottom() - 3.0));
@@ -721,7 +727,7 @@ fn confirm_kill(ui: &mut Ui, st: &mut PanelState) {
                 let failed = platform::kill(&p.pids);
                 st.message = Some(match failed {
                     0 => format!("{} finalizado.", p.name),
-                    f if f == n => format!("Windows no permitió finalizar {}.", p.name),
+                    f if f == n => format!("{SYSTEM} no permitió finalizar {}.", p.name),
                     f => format!("{}: {f} de {n} procesos no se pudieron finalizar.", p.name),
                 });
                 st.kill = None;

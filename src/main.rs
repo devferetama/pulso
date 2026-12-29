@@ -108,6 +108,15 @@ impl App {
             });
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let (s, c) = (shared.clone(), ctx.clone());
+            platform::on_reopen(move || {
+                s.open_panel();
+                c.request_repaint_of(ViewportId::ROOT);
+            });
+        }
+
         // Reuse the saved place if that monitor still exists; otherwise the top right corner.
         let ([_, top, right, _], scale) = platform::work_area();
         let saved = shared.settings.lock().unwrap().widget_pos;

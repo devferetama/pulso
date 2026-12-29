@@ -1,8 +1,12 @@
 //! macOS helpers: screens, overlay window, start at login, single instance.
 use dispatch2::DispatchQueue;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowCollectionBehavior};
+use objc2::runtime::NSObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSPoint};
 use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -36,8 +40,71 @@ pub fn unminimize(title: &str) {
     }
 }
 
-/// Nothing to do: the window is created with its content under a transparent title bar.
-pub fn embed_title_bar(_: &str) {}
+/// Centres the system's three buttons in our taller top bar. macOS moves them back when the
+/// window is resized, so this runs on every frame; it does nothing when they are in place.
+pub fn embed_title_bar(title: &str, bar: f32) {
+    let Some(w) = own_window(title) else { return };
+    // In full screen the buttons live in their own strip, which macOS shows and hides.
+    if w.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+    let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+        .map(|b| w.standardWindowButton(b));
+    // SAFETY: plain reads of the view tree, on the main thread.
+    let container = buttons[0].as_ref().and_then(|b| unsafe { b.superview()?.superview() });
+    let Some(container) = container else { return };
+    let bar = bar as f64;
+    let mut frame = container.frame();
+    if frame.size.height != bar {
+        frame.size.height = bar;
+        frame.origin.y = w.frame().size.height - bar;
+        container.setFrame(frame);
+    }
+    for (i, b) in buttons.iter().flatten().enumerate() {
+        let f = b.frame();
+        let want = NSPoint::new(18.0 + 20.0 * i as f64, (bar - f.size.height) / 2.0);
+        if f.origin != want {
+            b.setFrameOrigin(want);
+        }
+    }
+}
+
+struct ReopenIvars(Box<dyn Fn()>);
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and this class does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ReopenIvars]
+    struct ReopenHandler;
+
+    impl ReopenHandler {
+        #[unsafe(method(reopen:reply:))]
+        fn reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            (self.ivars().0)()
+        }
+    }
+);
+
+/// Runs `f` when the user opens Pulso again from Finder, Spotlight or Launchpad: macOS does not
+/// start a second copy, it tells the one that is running.
+pub fn on_reopen(f: impl Fn() + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let this = ReopenHandler::alloc(mtm).set_ivars(ReopenIvars(Box::new(f)));
+    // SAFETY: `init` of NSObject; the selector matches the method above.
+    unsafe {
+        let handler: Retained<ReopenHandler> = msg_send![super(this), init];
+        let _: () = msg_send![
+            &*NSAppleEventManager::sharedAppleEventManager(),
+            setEventHandler: &*handler,
+            andSelector: sel!(reopen:reply:),
+            forEventClass: u32::from_be_bytes(*b"aevt"),
+            andEventID: u32::from_be_bytes(*b"rapp"),
+        ];
+        // The manager does not retain it and it is needed until the app ends.
+        std::mem::forget(handler);
+    }
+}
 
 /// Opens the menu at the pointer.
 pub fn show_menu(menu: &Menu, titles: &[&'static str]) {

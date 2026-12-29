@@ -221,6 +221,10 @@ fn volumes() -> Vec<Volume> {
         if mount != "/" && !mount.starts_with("/Volumes") {
             continue;
         }
+        // Mounted installers (.dmg) are always full and nothing can be stored in them.
+        if d.is_read_only() && mount != "/" {
+            continue;
+        }
         let name = d.name().to_string_lossy().into_owned();
         let name = if name.is_empty() { mount.display().to_string() } else { name };
         if !out.iter().any(|v| v.mount == name) {

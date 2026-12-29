@@ -1,9 +1,6 @@
 # Pulso
 
-Monitor del PC para Windows, en Rust: panel con gráficos, widget flotante y medidores en la barra de tareas.
-
-La versión para macOS está en pausa: el código compila en revisión (`cargo check`), pero aún no se ha ejecutado en un Mac.
-Para probarla ahí: `cargo run --release`. `scripts/mac.sh` arma `Pulso.app` y `scripts/mac.sh subir` la publica.
+Monitor del PC para Windows y macOS, en Rust: panel con gráficos, widget flotante y medidores en la barra de tareas o de menús.
 
 Página de descarga: https://media.ardenivo.com/pulso/ (código en `web/`; sus imágenes salen de `cargo run --release --example capturas -- <carpeta>`, con datos inventados).
 
@@ -14,7 +11,9 @@ Página de descarga: https://media.ardenivo.com/pulso/ (código en `web/`; sus i
 - **Medidores de la barra:** ocupan un espacio libre y nunca tapan iconos. Si no hay espacio, se ocultan. En Ajustes se elige la pantalla.
 - **Salir:** clic derecho en el icono de la bandeja. Cerrar el panel no cierra Pulso.
 
-La configuración queda en `pulso.json`, junto al `.exe`.
+La configuración queda en `pulso.json`, junto al `.exe`. En macOS, en `~/Library/Application Support/Pulso/`.
+
+En macOS, Pulso vive en la barra de menús, sin icono en el Dock. Los medidores se muestran como texto junto a su icono.
 
 ## Desarrollo
 
@@ -24,6 +23,19 @@ cargo build --profile rapido      # para iterar
 cargo build --release             # versión final
 cargo run --release --example probe   # imprime las métricas en consola
 ```
+
+### Versión para macOS
+
+```bash
+scripts/mac.sh          # arma Pulso.app, Pulso-mac.zip y un .dmg en target/mac
+scripts/mac.sh subir    # además publica el .zip
+```
+
+Sirve para Apple Silicon e Intel. Requiere ambos targets de Rust
+(`rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+
+La firma es local (ad hoc): al descargar la app, macOS la bloquea hasta autorizarla en Privacidad y seguridad.
+Para evitarlo hay que firmarla con un certificado Developer ID y notarizarla.
 
 | Archivo | Contenido |
 |---|---|
@@ -37,7 +49,8 @@ cargo run --release --example probe   # imprime las métricas en consola
 
 ## Límites
 
-- La temperatura de la CPU requiere un controlador con permisos de administrador; no se muestra.
-- Los sensores de la GPU (temperatura, watts, ventilador) solo funcionan con AMD. En otras marcas se ven uso y VRAM.
+- En Windows, la temperatura de la CPU requiere un controlador con permisos de administrador; no se muestra.
+- En Windows, los sensores de la GPU (temperatura, watts, ventilador) solo funcionan con AMD. En otras marcas se ven uso y VRAM.
+- En macOS no hay uso de GPU por programa, y la memoria de los procesos del sistema aparece como "–": ambos requieren administrador.
 - La memoria por programa suma la compartida entre sus procesos, así que puede superar la del Administrador de tareas.
 - La columna E/S incluye toda la entrada y salida del programa, no solo el disco.

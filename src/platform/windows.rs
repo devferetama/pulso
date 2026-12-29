@@ -255,7 +255,7 @@ pub fn unminimize(title: &str) {
 }
 
 /// Replaces the native title bar of the panel with the app's own. Cheap to call repeatedly.
-pub fn embed_title_bar(title: &str) {
+pub fn embed_title_bar(title: &str, _: f32) {
     if EMBEDDED.load(Ordering::Relaxed) != 0 {
         return;
     }
