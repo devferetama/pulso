@@ -9,7 +9,8 @@ use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE};
+use windows::Wdk::Graphics::Direct3D::*;
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, LUID};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR, SOCKADDR_IN};
@@ -145,6 +146,10 @@ impl Collector {
             };
             if let Some(adl) = &info.adl {
                 adl.read(&mut gpu);
+            }
+            // Any other brand, or an AMD card without that library.
+            if gpu.temp.is_none() {
+                (gpu.temp, gpu.fan_rpm) = wddm_sensors(info.adapter);
             }
             gpu
         });
@@ -334,7 +339,34 @@ struct GpuInfo {
     mem_total: u64,
     /// Prefix used by the GPU performance counter instances.
     luid: String,
+    adapter: LUID,
     adl: Option<Adl>,
+}
+
+/// Temperature and fan speed as the display driver reports them to Windows (what Task Manager
+/// shows). Works with every brand, but many integrated GPUs report nothing.
+fn wddm_sensors(luid: LUID) -> (Option<f32>, Option<f32>) {
+    let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: luid, ..Default::default() };
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) }.is_err() {
+        return (None, None);
+    }
+    let mut data = D3DKMT_ADAPTER_PERFDATA::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: open.hAdapter,
+        Type: KMTQAITYPE_ADAPTERPERFDATA,
+        pPrivateDriverData: (&raw mut data).cast(),
+        PrivateDriverDataSize: size_of::<D3DKMT_ADAPTER_PERFDATA>() as u32,
+    };
+    // SAFETY: `data` outlives the call and its size is the one declared.
+    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
+    let _ = unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+    if status.is_err() {
+        return (None, None);
+    }
+    // Tenths of a degree; 0 means not reported.
+    let temp = data.Temperature as f32 / 10.0;
+    let temp = (temp > 0.0 && temp < 150.0).then_some(temp);
+    (temp, (data.FanRPM > 0).then_some(data.FanRPM as f32))
 }
 
 impl GpuInfo {
@@ -354,6 +386,7 @@ impl GpuInfo {
                     name: wide_str(&d.Description).trim().to_owned(),
                     mem_total: mem,
                     luid: format!("luid_0x{:08X}_0x{:08X}", d.AdapterLuid.HighPart, d.AdapterLuid.LowPart),
+                    adapter: d.AdapterLuid,
                     adl: None,
                 };
                 best = Some((d.VendorId, info));
@@ -745,3 +778,20 @@ fn ping_once(icmp: HANDLE) -> Option<f32> {
 }
 
 // ---------------------------------------------------------------- Processes
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs an AMD card: `cargo test -- --ignored --nocapture wddm`
+    #[test]
+    #[ignore]
+    fn wddm_matches_adl() {
+        let info = GpuInfo::detect().unwrap();
+        let mut gpu = Gpu::default();
+        info.adl.as_ref().unwrap().read(&mut gpu);
+        let (temp, fan) = wddm_sensors(info.adapter);
+        println!("ADL {:?} °C {:?} rpm, WDDM {temp:?} °C {fan:?} rpm", gpu.temp, gpu.fan_rpm);
+        assert!((temp.unwrap() - gpu.temp.unwrap()).abs() <= 3.0);
+    }
+}

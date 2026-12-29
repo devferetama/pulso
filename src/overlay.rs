@@ -8,6 +8,9 @@ use std::sync::atomic::Ordering;
 pub const WIDGET_SIZE: egui::Vec2 = vec2(272.0, 214.0);
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const STRIP_WIDTH: f32 = 300.0;
+/// With the temperatures column.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const STRIP_WIDTH_TEMPS: f32 = 344.0;
 
 pub fn mem_pct(s: &Snapshot) -> f32 {
     if s.mem_total == 0 { 0.0 } else { s.mem_used as f32 / s.mem_total as f32 * 100.0 }
@@ -21,6 +24,16 @@ pub fn temp_color(t: f32) -> Color32 {
     } else {
         MUTED
     }
+}
+
+/// The two temperatures that fit on the taskbar, with their colour: name, value, colour.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn strip_temps(s: &Snapshot) -> Vec<(&'static str, f32, Color32)> {
+    let gpu = s.gpu.as_ref().and_then(|g| g.temp).map(|t| ("GPU", t, temp_color(t)));
+    // Disks run cooler than chips, so they are judged earlier, as in the panel.
+    let disk = s.disks.iter().filter_map(|d| d.temp).reduce(f32::max);
+    let disk = disk.map(|t| ("Disco", t, if t >= 70.0 { WARN } else { MUTED }));
+    gpu.into_iter().chain(disk).collect()
 }
 
 pub fn widget(ui: &mut Ui, shared: &Shared) {
@@ -124,7 +137,7 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn strip(ui: &mut Ui, shared: &Shared, light: bool) {
+pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, temps: bool) {
     let snap = shared.snap.lock().unwrap().clone();
     let rect = ui.ctx().viewport_rect();
     let resp = ui.interact(rect, ui.scope_id().with("strip"), Sense::click());
@@ -140,8 +153,8 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool) {
     let gpu = snap.gpu.as_ref();
     let cols = [
         ("CPU", Some(snap.cpu), CPU, None, 8.0),
-        ("GPU", gpu.map(|g| g.load), GPU, gpu.and_then(|g| g.temp), 68.0),
-        ("RAM", Some(mem_pct(&snap)), MEM, None, 150.0),
+        ("GPU", gpu.map(|g| g.load), GPU, gpu.and_then(|g| g.temp).filter(|_| !temps), 68.0),
+        ("RAM", Some(mem_pct(&snap)), MEM, None, if temps { 128.0 } else { 150.0 }),
     ];
     for (name, value, color, temp, x) in cols {
         // A small vertical level next to each value.
@@ -156,12 +169,21 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool) {
             p.text(pos2(r.right() + 5.0, y2), Align2::LEFT_CENTER, format!("{t:.0}°"), font(12.0), c);
         }
     }
+    let mut net_x = 216.0;
+    if temps {
+        net_x += STRIP_WIDTH_TEMPS - STRIP_WIDTH;
+        for ((name, t, color), y) in strip_temps(&snap).into_iter().zip([y1, y2]) {
+            p.text(pos2(188.0, y), Align2::LEFT_CENTER, name, font(11.0), muted);
+            let c = if color != MUTED && !light { color } else { ink };
+            p.text(pos2(246.0, y), Align2::RIGHT_CENTER, format!("{t:.0}°"), bold(12.0), c);
+        }
+    }
     for (y, v, up) in [(y1, snap.down_bps, false), (y2, snap.up_bps, true)] {
-        let c = pos2(216.0, y);
+        let c = pos2(net_x, y);
         let d = if up { -1.0 } else { 1.0 };
         let tri = vec![c + vec2(-4.0, -3.0 * d), c + vec2(4.0, -3.0 * d), c + vec2(0.0, 3.5 * d)];
         p.add(egui::Shape::convex_polygon(tri, if up { UP } else { DOWN }, Stroke::NONE));
-        p.text(pos2(226.0, y), Align2::LEFT_CENTER, rate(v as f32), font(12.0), ink);
+        p.text(pos2(net_x + 10.0, y), Align2::LEFT_CENTER, rate(v as f32), font(12.0), ink);
     }
 
     if resp.clicked() {

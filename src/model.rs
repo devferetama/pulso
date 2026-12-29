@@ -155,6 +155,7 @@ pub struct Settings {
     pub strip_side: StripSide,
     /// 0 is the main taskbar; 1, 2… the other screens from left to right.
     pub strip_screen: usize,
+    pub strip_temps: bool,
     pub ping: bool,
     pub hide_in_fullscreen: bool,
     pub auto_update: bool,
@@ -171,6 +172,7 @@ impl Default for Settings {
             strip: true,
             strip_side: StripSide::Left,
             strip_screen: 0,
+            strip_temps: true,
             ping: true,
             hide_in_fullscreen: true,
             auto_update: true,

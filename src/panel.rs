@@ -793,6 +793,10 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
                 ui.radio_value(&mut s.strip_side, StripSide::Left, "A la izquierda");
                 ui.radio_value(&mut s.strip_side, StripSide::Right, "Lo más cerca del reloj");
             });
+            ui.checkbox(&mut s.strip_temps, "Mostrar temperaturas de la gráfica y del disco más caliente")
+                .on_hover_text(
+                    "Windows no entrega la del procesador sin un controlador con permisos de administrador.",
+                );
         });
         ui.label(RichText::new("Usan un espacio libre de la barra. Si no queda ninguno, se ocultan.").color(MUTED));
     });

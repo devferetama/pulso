@@ -61,7 +61,7 @@ Para evitarlo hay que firmarla con un certificado Developer ID y notarizarla.
 ## Límites
 
 - En Windows, la temperatura de la CPU requiere un controlador con permisos de administrador; no se muestra.
-- En Windows, los sensores de la GPU (temperatura, watts, ventilador) solo funcionan con AMD. En otras marcas se ven uso y VRAM.
+- En Windows, la temperatura y el ventilador de la GPU salen del controlador de video. Los watts, el reloj y el punto más caliente solo se ven con AMD. Muchas gráficas integradas no informan temperatura.
 - En macOS no hay uso de GPU por programa, y la memoria de los procesos del sistema aparece como "–": ambos requieren administrador.
 - La memoria por programa suma la compartida entre sus procesos, así que puede superar la del Administrador de tareas.
 - La columna E/S incluye toda la entrada y salida del programa, no solo el disco.

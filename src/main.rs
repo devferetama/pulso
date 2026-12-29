@@ -238,19 +238,26 @@ impl App {
         overlay: ViewportBuilder,
     ) {
         let ppp = platform::work_area().1;
-        let slot = platform::strip_rect(overlay::STRIP_WIDTH, settings.strip_side, settings.strip_screen);
+        let place = |width| platform::strip_rect(width, settings.strip_side, settings.strip_screen);
+        // Without room for the temperatures, the strip falls back to its short form.
+        let wide = (settings.strip_temps && !overlay::strip_temps(&self.shared.snap.lock().unwrap()).is_empty())
+            .then(|| place(overlay::STRIP_WIDTH_TEMPS))
+            .flatten();
+        let temps = wide.is_some();
+        let width = if temps { overlay::STRIP_WIDTH_TEMPS } else { overlay::STRIP_WIDTH };
+        let slot = wide.or_else(|| place(width));
         if let Some(slot) = slot
             && settings.strip
             && (covered.is_none() || covered != platform::taskbar_monitor(settings.strip_screen))
         {
             let builder = overlay
-                .with_inner_size([overlay::STRIP_WIDTH, (slot.bottom - slot.top) as f32 / ppp])
+                .with_inner_size([width, (slot.bottom - slot.top) as f32 / ppp])
                 .with_position([slot.left as f32 / ppp, slot.top as f32 / ppp])
                 .with_window_level(WindowLevel::AlwaysOnTop);
             let (shared, pace, light) = (self.shared.clone(), self.paces[2].clone(), platform::light_taskbar());
             ctx.show_viewport_deferred(strip_id(), builder, move |ui, _| {
                 pace.lock().unwrap().wait();
-                overlay::strip(ui, &shared, light);
+                overlay::strip(ui, &shared, light, temps);
             });
             if fresh {
                 ctx.request_repaint_of(strip_id());
