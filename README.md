@@ -13,7 +13,7 @@ Página de descarga: https://media.ardenivo.com/pulso/ (código en `web/`; sus i
 
 La configuración queda en `pulso.json`, junto al `.exe`. En macOS, en `~/Library/Application Support/Pulso/`.
 
-En macOS, Pulso vive en la barra de menús, sin icono en el Dock. Los medidores se muestran como texto junto a su icono.
+En macOS, Pulso vive en la barra de menús, sin icono en el Dock. Los medidores se muestran como texto junto a su icono, con la temperatura del procesador y, si el Mac la informa por separado, la de la gráfica. Se puede quitar en Ajustes.
 
 ## Consumo
 

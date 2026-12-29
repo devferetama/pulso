@@ -295,11 +295,11 @@ impl eframe::App for App {
         if let Some(tray) = &self.tray
             && self.frames % 4 == 0
         {
-            let shown = self.shared.settings.lock().unwrap().strip.then(|| {
-                let s = self.shared.snap.lock().unwrap();
-                let gpu = s.gpu.as_ref().map(|g| format!("  GPU {}", theme::pct(g.load))).unwrap_or_default();
-                format!("CPU {}{gpu}  RAM {}", theme::pct(s.cpu), theme::pct(overlay::mem_pct(&s)))
-            });
+            let (strip, temps) = {
+                let s = self.shared.settings.lock().unwrap();
+                (s.strip, s.strip_temps)
+            };
+            let shown = strip.then(|| overlay::menu_bar_text(&self.shared.snap.lock().unwrap(), temps));
             tray.set_title(Some(shown.unwrap_or_default()));
         }
         if MENU_REQUEST.swap(false, Ordering::Relaxed) {

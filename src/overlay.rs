@@ -36,6 +36,14 @@ pub fn strip_temps(s: &Snapshot) -> Vec<(&'static str, f32, Color32)> {
     gpu.into_iter().chain(disk).collect()
 }
 
+/// The meters next to the menu bar icon. Kept short: macOS hides items that do not fit.
+#[cfg(target_os = "macos")]
+pub fn menu_bar_text(s: &Snapshot, temps: bool) -> String {
+    let temp = |t: Option<f32>| t.filter(|_| temps).map(|t| format!(" {t:.0}°")).unwrap_or_default();
+    let gpu = s.gpu.as_ref().map(|g| format!("  GPU {}{}", pct(g.load), temp(g.temp))).unwrap_or_default();
+    format!("CPU {}{}{gpu}  RAM {}", pct(s.cpu), temp(s.cpu_temp), pct(mem_pct(s)))
+}
+
 pub fn widget(ui: &mut Ui, shared: &Shared) {
     let settings = shared.settings.lock().unwrap().clone();
     let snap = shared.snap.lock().unwrap().clone();
@@ -193,5 +201,20 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, temps: bool) {
     if resp.secondary_clicked() {
         crate::MENU_REQUEST.store(true, Ordering::Relaxed);
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::model::Gpu;
+
+    #[test]
+    fn menu_bar_shows_temperatures_only_when_known_and_wanted() {
+        let gpu = Gpu { load: 8.0, temp: None, ..Default::default() };
+        let s = Snapshot { cpu: 12.0, cpu_temp: Some(54.6), gpu: Some(gpu), ..Default::default() };
+        let (cpu, gpu, ram) = (pct(12.0), pct(8.0), pct(0.0));
+        assert_eq!(menu_bar_text(&s, true), format!("CPU {cpu} 55°  GPU {gpu}  RAM {ram}"));
+        assert_eq!(menu_bar_text(&s, false), format!("CPU {cpu}  GPU {gpu}  RAM {ram}"));
     }
 }

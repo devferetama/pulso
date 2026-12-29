@@ -803,6 +803,10 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
     #[cfg(target_os = "macos")]
     group(ui, "Barra de menús", &mut |ui| {
         ui.checkbox(&mut s.strip, "Mostrar CPU, GPU y RAM junto al icono");
+        ui.add_enabled_ui(s.strip, |ui| {
+            ui.checkbox(&mut s.strip_temps, "Mostrar también las temperaturas")
+                .on_hover_text("La de la gráfica aparece solo si el Mac la informa por separado del chip.");
+        });
     });
     group(ui, "General", &mut |ui| {
         if ui
