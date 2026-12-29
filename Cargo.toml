@@ -1,0 +1,33 @@
+[package]
+name = "pulso"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts"] }
+sysinfo = "0.40.5"
+tray-icon = { version = "0.29.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation", "Win32_System_Performance", "Win32_System_LibraryLoader", "Win32_System_IO", "Win32_System_Ioctl",
+  "Win32_Storage_FileSystem", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Threading",
+  "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_Accessibility", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_Security" ] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[build-dependencies]
+winresource = "0.1"
+
+# Fast rebuilds while working: cargo build --profile rapido
+[profile.rapido]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+incremental = true
