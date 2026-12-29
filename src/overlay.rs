@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke,
 use std::sync::atomic::Ordering;
 
 pub const WIDGET_SIZE: egui::Vec2 = vec2(272.0, 214.0);
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const STRIP_WIDTH: f32 = 300.0;
 
 pub fn mem_pct(s: &Snapshot) -> f32 {
@@ -123,7 +123,7 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
     }
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn strip(ui: &mut Ui, shared: &Shared, light: bool) {
     let snap = shared.snap.lock().unwrap().clone();
     let rect = ui.ctx().viewport_rect();
