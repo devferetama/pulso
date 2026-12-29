@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod charts;
+mod guard;
 mod icon;
 #[cfg_attr(windows, path = "metrics/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "metrics/macos.rs")]
@@ -14,6 +15,8 @@ mod panel;
 mod platform;
 mod sampling;
 mod theme;
+#[cfg(windows)]
+mod update;
 
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel};
 use model::{Settings, Shared};
@@ -51,6 +54,7 @@ struct App {
     frames: u32,
     /// Samples already painted.
     painted: usize,
+    paces: [Arc<Mutex<guard::Pace>>; 3],
     widget_start: [f32; 2],
 }
 
@@ -127,11 +131,25 @@ impl App {
         let corner = [right as f32 / scale - overlay::WIDGET_SIZE.x - 20.0, top as f32 / scale + 20.0];
         let widget_start = saved.filter(on_screen).unwrap_or(corner);
 
-        Self { shared, panel: Default::default(), tray, menu, frames: 0, painted: 0, widget_start }
+        Self {
+            shared,
+            panel: Default::default(),
+            tray,
+            menu,
+            frames: 0,
+            painted: 0,
+            paces: Default::default(),
+            widget_start,
+        }
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
-        let settings = self.shared.settings.lock().unwrap().clone();
+        #[allow(unused_mut)]
+        let mut settings = self.shared.settings.lock().unwrap().clone();
+        #[cfg(feature = "prueba")]
+        if testing("recrear") {
+            (settings.widget, settings.strip) = (self.frames % 4 < 2, self.frames % 4 < 2);
+        }
         let samples = self.shared.history.lock().unwrap().pushed;
         let fresh = samples != self.painted;
         self.painted = samples;
@@ -153,8 +171,10 @@ impl App {
                 .with_fullsize_content_view(true)
                 .with_titlebar_shown(false)
                 .with_title_shown(false);
-            let (shared, state) = (self.shared.clone(), self.panel.clone());
+            let (shared, state, pace) = (self.shared.clone(), self.panel.clone(), self.paces[0].clone());
             ctx.show_viewport_deferred(panel_id(), builder, move |ui, _| {
+                pace.lock().unwrap().wait();
+                provoke(ui.ctx());
                 panel::show(ui, &shared, &mut state.lock().unwrap());
             });
             let focus = self.shared.focus_panel.load(Ordering::Relaxed);
@@ -188,8 +208,12 @@ impl App {
                 .with_inner_size(overlay::WIDGET_SIZE)
                 .with_position(self.widget_start)
                 .with_window_level(level);
-            let shared = self.shared.clone();
-            ctx.show_viewport_deferred(widget_id(), builder, move |ui, _| overlay::widget(ui, &shared));
+            let (shared, pace) = (self.shared.clone(), self.paces[1].clone());
+            ctx.show_viewport_deferred(widget_id(), builder, move |ui, _| {
+                pace.lock().unwrap().wait();
+                provoke(ui.ctx());
+                overlay::widget(ui, &shared);
+            });
             if fresh {
                 ctx.request_repaint_of(widget_id());
             }
@@ -223,8 +247,11 @@ impl App {
                 .with_inner_size([overlay::STRIP_WIDTH, (slot.bottom - slot.top) as f32 / ppp])
                 .with_position([slot.left as f32 / ppp, slot.top as f32 / ppp])
                 .with_window_level(WindowLevel::AlwaysOnTop);
-            let (shared, light) = (self.shared.clone(), platform::light_taskbar());
-            ctx.show_viewport_deferred(strip_id(), builder, move |ui, _| overlay::strip(ui, &shared, light));
+            let (shared, pace, light) = (self.shared.clone(), self.paces[2].clone(), platform::light_taskbar());
+            ctx.show_viewport_deferred(strip_id(), builder, move |ui, _| {
+                pace.lock().unwrap().wait();
+                overlay::strip(ui, &shared, light);
+            });
             if fresh {
                 ctx.request_repaint_of(strip_id());
             }
@@ -284,12 +311,66 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(feature = "prueba")]
+fn testing(what: &str) -> bool {
+    std::env::var("PULSO_PRUEBA").is_ok_and(|v| v == what)
+}
+
+/// Test builds only: asks for a new frame at once, as a mouse that never stops would.
+fn provoke(_ctx: &egui::Context) {
+    #[cfg(feature = "prueba")]
+    if testing("repintar") {
+        _ctx.request_repaint();
+    }
+}
+
+/// Test builds only: failures the guard has to stop.
+#[cfg(feature = "prueba")]
+fn misbehave() {
+    if testing("cpu") {
+        for _ in 0..4 {
+            std::thread::spawn(|| {
+                loop {
+                    std::hint::spin_loop();
+                }
+            });
+        }
+    }
+    if testing("panico") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(6));
+            panic!("falla de prueba");
+        });
+    }
+    if testing("memoria") {
+        std::thread::spawn(|| {
+            loop {
+                std::mem::forget(vec![1u8; 20 << 20]);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+}
+
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == guard::NOTICE_ARG) {
+        guard::show_notice();
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Some(code) = update::handle_args() {
+        std::process::exit(code);
+    }
     let shared = Arc::new(Shared::new(Settings::load()));
     let s = shared.clone();
     if !platform::single_instance(move || s.open_panel()) {
         return Ok(());
     }
+    guard::start(shared.clone(), || QUIT.store(true, Ordering::Relaxed));
+    #[cfg(windows)]
+    update::start(shared.clone(), || QUIT.store(true, Ordering::Relaxed));
+    #[cfg(feature = "prueba")]
+    misbehave();
     if !std::env::args().any(|a| a == "--segundo-plano") {
         shared.open_panel();
     }
@@ -311,5 +392,9 @@ fn main() -> eframe::Result {
         })),
         ..Default::default()
     };
-    eframe::run_native("Pulso", options, Box::new(|cc| Ok(Box::new(App::new(cc, shared)))))
+    let result = eframe::run_native("Pulso", options, Box::new(|cc| Ok(Box::new(App::new(cc, shared)))));
+    if let Err(e) = &result {
+        guard::report(&format!("no pudo dibujar su ventana: {e}"));
+    }
+    result
 }

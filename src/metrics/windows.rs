@@ -127,6 +127,7 @@ impl Collector {
                     *engines.entry(engine.to_owned()).or_default() += v as f32;
                 }
             });
+            crate::guard::set_own_gpu(gpu_by_pid.get(&std::process::id()).copied().unwrap_or(0.0));
             pdh.each(pdh.gpu_mem, |name, v| {
                 if luid.is_some_and(|l| name.starts_with(l)) {
                     gpu_mem += v.max(0.0) as u64;

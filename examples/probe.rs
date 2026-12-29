@@ -1,5 +1,8 @@
 //! Runs the collector for a few seconds and prints what it sees and what it costs.
 //! `cargo run --example probe -- [seconds]`
+#[allow(dead_code)]
+#[path = "../src/guard.rs"]
+mod guard;
 #[cfg_attr(windows, path = "../src/metrics/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "../src/metrics/macos.rs")]
 mod metrics;

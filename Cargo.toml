@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [dependencies]
@@ -11,8 +11,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
 windows = { version = "0.62.2", features = [
-  "Win32_Foundation", "Win32_System_Performance", "Win32_System_LibraryLoader", "Win32_System_IO", "Win32_System_Ioctl",
+  "Win32_Foundation", "Win32_System_Performance", "Win32_System_LibraryLoader", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Ioctl",
   "Win32_Storage_FileSystem", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Threading",
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_Security" ] }
@@ -26,6 +27,10 @@ objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
 objc2-io-kit = "0.3"
 winit = { version = "0.30", default-features = false }
+
+[features]
+# Provokes failures through PULSO_PRUEBA (repintar, recrear, cpu, memoria) to test src/guard.rs.
+prueba = []
 
 [dev-dependencies]
 png = "0.18"

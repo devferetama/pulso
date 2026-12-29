@@ -56,6 +56,15 @@ impl Default for PanelState {
 /// Things worth the user's attention right now.
 pub fn alerts(s: &Snapshot) -> Vec<String> {
     let mut out = Vec::new();
+    if crate::guard::last_closed() {
+        out.push("La última vez Pulso se cerró por un problema; ahora funciona en modo liviano".to_owned());
+    } else if crate::guard::light() {
+        out.push("Modo liviano: Pulso estaba usando demasiado".to_owned());
+    }
+    #[cfg(windows)]
+    if let Some(v) = crate::update::ready() {
+        out.push(format!("Versión {v} lista: se instala al cerrar esta ventana"));
+    }
     if mem_pct(s) >= 90.0 {
         out.push(format!("RAM al {}", pct(mem_pct(s))));
     }
@@ -358,7 +367,7 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
 
     let hist = shared.history.lock().unwrap();
     // Glide between samples only while someone is looking and motion is visible.
-    let gliding = window <= 300 && ui.input(|i| i.viewport().focused.unwrap_or(false));
+    let gliding = !crate::guard::light() && window <= 300 && ui.input(|i| i.viewport().focused.unwrap_or(false));
     let phase = if gliding {
         ui.ctx().request_repaint_after(Duration::from_millis(if window == 60 { 33 } else { 100 }));
         hist.last_at.map_or(1.0, |t| t.elapsed().as_secs_f32().min(1.0))
@@ -804,6 +813,11 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         }
         #[cfg(windows)]
         ui.checkbox(&mut s.hide_in_fullscreen, "Ocultar widget y medidores con juegos o videos a pantalla completa");
+        #[cfg(windows)]
+        ui.checkbox(
+            &mut s.auto_update,
+            format!("Actualizar Pulso automáticamente (versión actual: {})", env!("CARGO_PKG_VERSION")),
+        );
         ui.checkbox(&mut s.ping, "Medir la latencia de Internet (un ping a 1.1.1.1 cada 5 segundos)");
     });
     ui.add(egui::Label::new(

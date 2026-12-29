@@ -157,6 +157,7 @@ pub struct Settings {
     pub strip_screen: usize,
     pub ping: bool,
     pub hide_in_fullscreen: bool,
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -172,6 +173,7 @@ impl Default for Settings {
             strip_screen: 0,
             ping: true,
             hide_in_fullscreen: true,
+            auto_update: true,
         }
     }
 }
@@ -179,12 +181,12 @@ impl Default for Settings {
 impl Settings {
     /// Portable on Windows: the file lives next to the executable.
     #[cfg(windows)]
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         Some(std::env::current_exe().ok()?.with_file_name("pulso.json"))
     }
     /// Writing inside a macOS app bundle would break its signature.
     #[cfg(target_os = "macos")]
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/Pulso");
         std::fs::create_dir_all(&dir).ok()?;
         Some(dir.join("pulso.json"))

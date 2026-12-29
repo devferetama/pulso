@@ -2,7 +2,7 @@
 use crate::model::StripSide;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray_icon::menu::{ContextMenu, Menu};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
@@ -292,19 +292,24 @@ pub fn watch_taskbar(screen: impl Fn() -> Option<usize> + Send + 'static) {
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
         };
         let Ok(automation) = automation else { return };
-        let mut ticks = 0;
+        let mut next = Instant::now();
+        let mut failed = false;
         loop {
             if let Some(bar) = screen().and_then(taskbar) {
                 // A newly chosen taskbar is read at once; otherwise every 3 seconds.
                 let known = TAKEN.lock().unwrap().as_ref().is_some_and(|t| t.0 == bar.0 as isize);
-                if (!known || ticks % 6 == 0)
-                    && let Ok(spans) = taskbar_buttons(&automation, bar)
-                    && !spans.is_empty()
-                {
-                    *TAKEN.lock().unwrap() = Some((bar.0 as isize, spans));
+                let now = Instant::now();
+                if now >= next || (!known && !failed) {
+                    let spans = taskbar_buttons(&automation, bar).unwrap_or_default();
+                    // Each read is work for Explorer too: ask less often if it is slow or has no answer.
+                    failed = spans.is_empty();
+                    let slow = now.elapsed() > Duration::from_millis(300);
+                    next = Instant::now() + Duration::from_secs(if failed || slow { 30 } else { 3 });
+                    if !failed {
+                        *TAKEN.lock().unwrap() = Some((bar.0 as isize, spans));
+                    }
                 }
             }
-            ticks += 1;
             std::thread::sleep(Duration::from_millis(500));
         }
     });
@@ -521,7 +526,12 @@ pub fn kill(pids: &[u32]) -> usize {
 /// Otherwise `on_open` runs each time a later copy is launched.
 pub fn single_instance(on_open: impl Fn() + Send + 'static) -> bool {
     unsafe {
-        let Ok(event) = CreateEventW(None, false, false, &HSTRING::from("Local\\PulsoOpenPanel")) else {
+        let Ok(event) = CreateEventW(
+            None,
+            false,
+            false,
+            &HSTRING::from(if cfg!(feature = "prueba") { "Local\\PulsoPrueba" } else { "Local\\PulsoOpenPanel" }),
+        ) else {
             return true;
         };
         if GetLastError() == ERROR_ALREADY_EXISTS {

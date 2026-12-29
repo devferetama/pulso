@@ -15,6 +15,17 @@ La configuración queda en `pulso.json`, junto al `.exe`. En macOS, en `~/Librar
 
 En macOS, Pulso vive en la barra de menús, sin icono en el Dock. Los medidores se muestran como texto junto a su icono.
 
+## Consumo
+
+Pulso dibuja a lo más 60 cuadros por segundo y Windows le impide usar más de un núcleo (o un cuarto del procesador, si el equipo es chico) y más de 900 MB.
+Si se mantiene alto, pasa a modo liviano; si aun así no baja, o si pasa de 500 MB, se cierra solo. Entonces muestra el motivo y deja el detalle en `pulso-error.txt`, junto a la configuración. No envía nada.
+
+Para probarlo: `cargo run --release --features prueba` con `PULSO_PRUEBA` en `repintar`, `recrear`, `cpu`, `memoria` o `panico`.
+
+## Actualizaciones
+
+En Windows, Pulso busca una versión nueva al abrir y cada 6 horas en `/pulso/version.json`. Comprueba el SHA-256 y que el archivo funcione, y lo reemplaza cuando el panel está cerrado. Se puede desactivar en Ajustes. En macOS todavía hay que descargarla de nuevo.
+
 ## Desarrollo
 
 ```powershell

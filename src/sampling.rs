@@ -26,6 +26,8 @@ pub fn run(shared: &Shared, mut sample: impl FnMut() -> Snapshot, on_sample: imp
         }
         on_sample();
         deadline += PERIOD;
+        // On a machine where reading is slow, rest at least four times as long as it took.
+        deadline = deadline.max(Instant::now() + start.elapsed() * 4);
         // After a suspend, resume from now instead of replaying missed ticks.
         if deadline < Instant::now() {
             deadline = Instant::now() + PERIOD;

@@ -3,9 +3,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSApplication, NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
-};
+use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSPoint};
 use std::cell::RefCell;
 use std::io::Write;

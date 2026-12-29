@@ -3,6 +3,9 @@
 #![allow(dead_code)]
 #[path = "../src/charts.rs"]
 mod charts;
+#[allow(dead_code)]
+#[path = "../src/guard.rs"]
+mod guard;
 #[path = "../src/icon.rs"]
 mod icon;
 #[path = "../src/model.rs"]
@@ -14,8 +17,15 @@ mod panel;
 #[cfg_attr(windows, path = "../src/platform/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "../src/platform/macos.rs")]
 mod platform;
+#[allow(dead_code)]
+#[path = "../src/sampling.rs"]
+mod sampling;
 #[path = "../src/theme.rs"]
 mod theme;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/update.rs"]
+mod update;
 
 use eframe::egui::{self, ViewportBuilder, vec2};
 use model::*;
