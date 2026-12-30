@@ -31,6 +31,13 @@ pub fn ready() -> Option<String> {
     READY.lock().ok()?.clone()
 }
 
+/// In the panel, which learns it from the background process.
+pub fn set_ready(version: Option<String>) {
+    if let Ok(mut ready) = READY.lock() {
+        *ready = version;
+    }
+}
+
 #[derive(Deserialize)]
 struct Release {
     version: String,
@@ -134,6 +141,11 @@ fn swap(exe: &Path, new: &Path, old: &Path) -> bool {
     started
 }
 
+/// A game or a video in full screen. Automatic tests do not wait for the user to finish theirs.
+fn busy() -> bool {
+    crate::platform::fullscreen_monitor().is_some() && !(TEST && std::env::var_os("PULSO_SIN_FOCO").is_some())
+}
+
 /// `quit` closes this copy in order; the new one is already waiting for that.
 pub fn start(shared: Arc<Shared>, quit: impl Fn() + Send + 'static) {
     let Ok(exe) = std::env::current_exe() else { return };
@@ -148,7 +160,7 @@ pub fn start(shared: Arc<Shared>, quit: impl Fn() + Send + 'static) {
                     *ready = Some(version);
                 }
                 // Never under the user's eyes nor during a game.
-                while shared.panel_open.load(Ordering::Relaxed) || crate::platform::fullscreen_monitor().is_some() {
+                while shared.panel_open.load(Ordering::Relaxed) || busy() {
                     std::thread::sleep(Duration::from_secs(1));
                 }
                 if swap(&exe, &new, &old) {

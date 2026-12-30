@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{ContextMenu, Menu};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
 };
@@ -82,62 +82,6 @@ pub fn taskbar_count() -> usize {
 fn taskbar(screen: usize) -> Option<HWND> {
     let bars = taskbars();
     bars.get(screen).or(bars.first()).copied()
-}
-
-const FRAME: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
-const OVERLAY_EX: u32 = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
-
-/// winit sets a framed style again on some events. This filters every style change, so an
-/// overlay can never show a title bar, take the focus or appear in Alt+Tab.
-unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_STYLECHANGING => {
-                // SAFETY: for this message Windows passes a valid STYLESTRUCT.
-                let style = &mut *(l.0 as *mut STYLESTRUCT);
-                if w.0 as i32 == GWL_STYLE.0 {
-                    style.styleNew = style.styleNew & !FRAME | WS_POPUP.0;
-                } else {
-                    style.styleNew |= OVERLAY_EX;
-                }
-                LRESULT(0)
-            }
-            // The move loop swallows the release; without it the button would seem held forever.
-            WM_EXITSIZEMOVE => {
-                let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
-                DefSubclassProc(h, msg, w, l)
-            }
-            // The client area is the whole window: no leftover border line.
-            WM_NCCALCSIZE if w.0 != 0 => LRESULT(0),
-            WM_NCPAINT => LRESULT(0),
-            // -1 tells the default handler not to draw a title bar.
-            WM_NCACTIVATE => DefSubclassProc(h, msg, w, LPARAM(-1)),
-            _ => DefSubclassProc(h, msg, w, l),
-        }
-    }
-}
-
-/// Turns one of our windows into an overlay. Cheap to call repeatedly.
-pub fn make_overlay(title: &str) {
-    let Some(hwnd) = own_window(title) else { return };
-    unsafe {
-        // A window property marks the windows already done; it disappears with the window.
-        let mark = w!("PulsoOverlay");
-        if !GetPropW(hwnd, mark).is_invalid() {
-            return;
-        }
-        let _ = SetPropW(hwnd, mark, Some(HANDLE(std::ptr::dangling_mut())));
-        let _ = SetWindowSubclass(hwnd, Some(overlay_proc), 1, 0);
-        // Windows 11 outlines every window unless told otherwise.
-        let none = DWMWA_COLOR_NONE;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
-        // Writing the styles back sends them through the filter.
-        for index in [GWL_STYLE, GWL_EXSTYLE] {
-            SetWindowLongPtrW(hwnd, index, GetWindowLongPtrW(hwnd, index));
-        }
-        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
-    }
 }
 
 /// Moves an overlay with the pointer until the button is released.
@@ -467,6 +411,11 @@ pub fn work_area() -> ([i32; 4], f32) {
     }
 }
 
+/// Before any window exists: positions and sizes are always in real pixels.
+pub fn dpi_aware() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
 /// Whether the taskbar uses the light theme.
 pub fn light_taskbar() -> bool {
     let (mut v, mut n) = (0u32, 4u32);
@@ -525,13 +474,13 @@ pub fn kill(pids: &[u32]) -> usize {
 /// Returns false when another copy is running, after asking it to show its panel.
 /// Otherwise `on_open` runs each time a later copy is launched.
 pub fn single_instance(on_open: impl Fn() + Send + 'static) -> bool {
+    let mut name = "Local\\PulsoOpenPanel".to_owned();
+    if cfg!(feature = "prueba") {
+        // Several tests can run at once, and next to the installed copy.
+        name = format!("Local\\PulsoPrueba{}", std::env::var("PULSO_INSTANCIA").unwrap_or_default());
+    }
     unsafe {
-        let Ok(event) = CreateEventW(
-            None,
-            false,
-            false,
-            &HSTRING::from(if cfg!(feature = "prueba") { "Local\\PulsoPrueba" } else { "Local\\PulsoOpenPanel" }),
-        ) else {
+        let Ok(event) = CreateEventW(None, false, false, &HSTRING::from(name)) else {
             return true;
         };
         if GetLastError() == ERROR_ALREADY_EXISTS {

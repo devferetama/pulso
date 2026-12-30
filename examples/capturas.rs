@@ -127,7 +127,7 @@ impl eframe::App for Demo {
         match self.what.as_str() {
             "panel" => panel::show(ui, &self.shared, &mut self.panel),
             "widget" => overlay::widget(ui, &self.shared),
-            _ => overlay::strip(ui, &self.shared, false, true),
+            _ => overlay::strip(ui, &self.shared, false, &Settings::default().strip_show),
         }
         self.frame += 1;
         if self.frame == 20 {
@@ -163,7 +163,7 @@ fn main() -> eframe::Result {
     let (size, zoom) = match what.as_str() {
         "panel" => (vec2(1240.0, 830.0), 1.3),
         "widget" => (overlay::WIDGET_SIZE, 3.0),
-        _ => (vec2(overlay::STRIP_WIDTH_TEMPS, 48.0), 3.0),
+        _ => (vec2(overlay::strip_width(&snapshot(0.0), &Settings::default().strip_show), 48.0), 3.0),
     };
     let shared = Shared::new(Settings { widget_opacity: 1.0, ..Default::default() });
     for i in 0..61 {

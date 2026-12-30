@@ -18,6 +18,9 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Memory::{
+    FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+};
 use windows::Win32::System::Performance::*;
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
@@ -32,10 +35,15 @@ const SLOW_EVERY: u64 = 10;
 const PING_EVERY: Duration = Duration::from_secs(5);
 const PING_TARGET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
+/// The panel's process, and its GPU load in percent as f32 bits.
+pub static PANEL_PID: AtomicU32 = AtomicU32::new(0);
+pub static PANEL_GPU: AtomicU32 = AtomicU32::new(0);
+
 /// Starts the sampling thread. `on_sample` runs after each published snapshot.
 pub fn spawn(shared: Arc<Shared>, on_sample: impl Fn() + Send + 'static) {
     let ping = spawn_ping(shared.clone());
     std::thread::spawn(move || {
+        crate::guard::keep_responsive();
         let mut collector = Collector::new(ping);
         run(&shared, || collector.sample(), on_sample)
     });
@@ -128,7 +136,9 @@ impl Collector {
                     *engines.entry(engine.to_owned()).or_default() += v as f32;
                 }
             });
-            crate::guard::set_own_gpu(gpu_by_pid.get(&std::process::id()).copied().unwrap_or(0.0));
+            let load = |pid: u32| gpu_by_pid.get(&pid).copied().unwrap_or(0.0);
+            crate::guard::set_own_gpu(load(std::process::id()));
+            PANEL_GPU.store(load(PANEL_PID.load(Ordering::Relaxed)).to_bits(), Ordering::Relaxed);
             pdh.each(pdh.gpu_mem, |name, v| {
                 if luid.is_some_and(|l| name.starts_with(l)) {
                     gpu_mem += v.max(0.0) as u64;
@@ -165,6 +175,7 @@ impl Collector {
             snap.volumes = storage.volumes.clone();
         }
 
+        snap.cpu_temp = cpu_temp();
         memory(&mut snap);
         snap.uptime_s = unsafe { GetTickCount64() } / 1000;
         self.net.sample(&mut snap);
@@ -316,6 +327,66 @@ fn cpu_identity() -> (String, u32) {
         )
     };
     (wide_str(&name).trim().to_owned(), mhz)
+}
+
+/// Runs `f` on a block of memory that another program shares by name.
+fn shared_memory<T>(name: PCWSTR, f: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+    unsafe {
+        let map = OpenFileMappingW(FILE_MAP_READ.0, false, name).ok()?;
+        let view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+        let mut out = None;
+        if !view.Value.is_null() {
+            let mut info = MEMORY_BASIC_INFORMATION::default();
+            if VirtualQuery(Some(view.Value), &mut info, size_of_val(&info)) != 0 {
+                // A copy, because the other program keeps writing. SAFETY: the region is mapped and that long.
+                let mut copy = vec![0u8; info.RegionSize.min(1 << 16)];
+                std::ptr::copy_nonoverlapping(view.Value.cast(), copy.as_mut_ptr(), copy.len());
+                out = f(&copy);
+            }
+            let _ = UnmapViewOfFile(view);
+        }
+        let _ = CloseHandle(map);
+        out
+    }
+}
+
+/// Windows only gives this to kernel drivers, and Pulso does not install any. Two common programs
+/// that have one share what they read while they are open.
+fn cpu_temp() -> Option<f32> {
+    shared_memory(w!("CoreTempMappingObjectEx"), core_temp)
+        .or_else(|| shared_memory(w!("AIDA64_SensorValues"), aida))
+        .filter(|t| (1.0..150.0).contains(t))
+}
+
+/// The hottest core, from the structure published at alcpu.com/CoreTemp/developers.html:
+/// load[256], tjmax[128], cores, processors, temp[256] … fahrenheit, delta to tjmax.
+fn core_temp(b: &[u8]) -> Option<f32> {
+    let word = |at: usize| b.get(at..at + 4)?.try_into().ok().map(u32::from_le_bytes);
+    let (cores, chips) = (word(1536)?, word(1540)?);
+    let (fahrenheit, delta) = (*b.get(2684)? != 0, *b.get(2685)? != 0);
+    let total = cores.checked_mul(chips).filter(|n| (1..=256).contains(n))?;
+    (0..total)
+        .filter_map(|i| {
+            let t = f32::from_bits(word(1544 + i as usize * 4)?);
+            let t = if delta { word(1024 + (i / cores) as usize * 4)? as f32 - t } else { t };
+            Some(if fahrenheit { (t - 32.0) / 1.8 } else { t }).filter(|t| t.is_finite())
+        })
+        .reduce(f32::max)
+}
+
+/// `<temp><id>TCPUPKG</id><label>CPU Package</label><value>45</value></temp>` and so on, ending in 0.
+fn aida(b: &[u8]) -> Option<f32> {
+    let text = String::from_utf8_lossy(b.split(|c| *c == 0).next()?);
+    let field = |item: &str, name: &str| {
+        let from = item.split_once(&format!("<{name}>"))?.1;
+        Some(from.split_once("</")?.0.trim().to_owned())
+    };
+    let temps: Vec<(String, f32)> = text
+        .split("<temp>")
+        .skip(1)
+        .filter_map(|item| Some((field(item, "id")?, field(item, "value")?.replace(',', ".").parse().ok()?)))
+        .collect();
+    ["TCPUPKG", "TCPU"].iter().find_map(|id| temps.iter().find(|t| t.0 == *id).map(|t| t.1))
 }
 
 fn memory(snap: &mut Snapshot) {
@@ -782,6 +853,29 @@ fn ping_once(icmp: HANDLE) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_temperature_from_other_programs() {
+        let mut b = vec![0u8; 2688];
+        let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(1024, 100);
+        put(1536, 2);
+        put(1540, 1);
+        put(1544, 61.0f32.to_bits());
+        put(1548, 58.0f32.to_bits());
+        assert_eq!(core_temp(&b), Some(61.0));
+        b[2685] = 1;
+        assert_eq!(core_temp(&b), Some(42.0));
+        assert_eq!(core_temp(&b[..2000]), None);
+        assert_eq!(core_temp(&[0; 2688]), None);
+
+        let text = b"<sys><id>SCPUUTI</id><label>CPU</label><value>7</value></sys>\
+            <temp><id>TCPU</id><label>CPU</label><value>41</value></temp>\
+            <temp><id>TCPUPKG</id><label>CPU Package</label><value>47</value></temp>\0<temp>";
+        assert_eq!(aida(text), Some(47.0));
+        assert_eq!(aida(b"<temp><id>TGPU1</id><value>50</val"), None);
+        assert_eq!(aida(b""), None);
+    }
 
     /// Needs an AMD card: `cargo test -- --ignored --nocapture wddm`
     #[test]

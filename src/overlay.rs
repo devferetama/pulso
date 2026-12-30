@@ -5,12 +5,8 @@ use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::atomic::Ordering;
 
+/// The widget with everything in it; its real size depends on what is shown.
 pub const WIDGET_SIZE: egui::Vec2 = vec2(272.0, 214.0);
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const STRIP_WIDTH: f32 = 300.0;
-/// With the temperatures column.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const STRIP_WIDTH_TEMPS: f32 = 344.0;
 
 pub fn mem_pct(s: &Snapshot) -> f32 {
     if s.mem_total == 0 { 0.0 } else { s.mem_used as f32 / s.mem_total as f32 * 100.0 }
@@ -26,24 +22,73 @@ pub fn temp_color(t: f32) -> Color32 {
     }
 }
 
-/// The two temperatures that fit on the taskbar, with their colour: name, value, colour.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn strip_temps(s: &Snapshot) -> Vec<(&'static str, f32, Color32)> {
+/// The disk that is working the most, in percent.
+fn disk_load(s: &Snapshot) -> Option<f32> {
+    s.disks.iter().map(|d| d.active).filter(|v| v.is_finite()).reduce(f32::max)
+}
+
+fn disk_temp(s: &Snapshot) -> Option<f32> {
+    s.disks.iter().filter_map(|d| d.temp).reduce(f32::max)
+}
+
+/// Disks run cooler than chips, so they are judged earlier, as in the panel.
+fn disk_color(t: f32) -> Color32 {
+    if t >= 70.0 { WARN } else { MUTED }
+}
+
+/// Zero when there is nothing to show.
+pub fn widget_size(show: &Show) -> egui::Vec2 {
+    let rings = [show.cpu, show.gpu, show.mem, show.disk].iter().filter(|on| **on).count();
+    if rings == 0 && !show.net {
+        return egui::Vec2::ZERO;
+    }
+    let width = if show.net { WIDGET_SIZE.x } else { 0.0 };
+    let net_top = if rings > 0 { 124.0 } else { 16.0 };
+    vec2(width.max(rings as f32 * 90.0 + 2.0), if show.net { net_top + 90.0 } else { 128.0 })
+}
+
+/// Temperatures known now: name, value and colour.
+#[cfg(windows)]
+fn strip_temps(s: &Snapshot, show: &Show) -> Vec<(&'static str, f32, Color32)> {
+    if !show.temps {
+        return Vec::new();
+    }
+    let cpu = s.cpu_temp.map(|t| ("CPU", t, temp_color(t)));
     let gpu = s.gpu.as_ref().and_then(|g| g.temp).map(|t| ("GPU", t, temp_color(t)));
-    // Disks run cooler than chips, so they are judged earlier, as in the panel.
-    let disk = s.disks.iter().filter_map(|d| d.temp).reduce(f32::max);
-    let disk = disk.map(|t| ("Disco", t, if t >= 70.0 { WARN } else { MUTED }));
-    gpu.into_iter().chain(disk).collect()
+    let disk = disk_temp(s).map(|t| ("Disco", t, disk_color(t)));
+    [cpu, gpu, disk].into_iter().flatten().collect()
+}
+
+#[cfg(windows)]
+const GAUGE: f32 = 60.0;
+/// Two temperatures, one above the other.
+#[cfg(windows)]
+const TEMPS: f32 = 72.0;
+
+/// Zero when there is nothing to show.
+#[cfg(windows)]
+pub fn strip_width(s: &Snapshot, show: &Show) -> f32 {
+    let gauges = [show.cpu, show.gpu, show.mem, show.disk].iter().filter(|on| **on).count();
+    let temps = strip_temps(s, show).len().div_ceil(2);
+    let width = gauges as f32 * GAUGE + temps as f32 * TEMPS + if show.net { 84.0 } else { 0.0 };
+    if width > 0.0 { width + 8.0 } else { 0.0 }
+}
+
+/// Shorter and shorter forms of the strip, for a taskbar without room.
+#[cfg(windows)]
+pub fn strip_forms(show: &Show) -> [Show; 3] {
+    [*show, Show { temps: false, ..*show }, Show { temps: false, disk: false, ..*show }]
 }
 
 pub fn widget(ui: &mut Ui, shared: &Shared) {
     let settings = shared.settings.lock().unwrap().clone();
+    let show = settings.widget_show;
     let snap = shared.snap.lock().unwrap().clone();
     let (down, up) = {
         let h = shared.history.lock().unwrap();
         (h.last(Series::Down, 60), h.last(Series::Up, 60))
     };
-    let rect = Rect::from_min_size(Pos2::ZERO, WIDGET_SIZE).shrink(1.0);
+    let rect = Rect::from_min_size(Pos2::ZERO, widget_size(&show)).shrink(1.0);
     let resp = ui.interact(rect, ui.scope_id().with("body"), Sense::click_and_drag());
     let p = ui.painter().clone();
     p.rect(
@@ -54,28 +99,24 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
         egui::StrokeKind::Inside,
     );
 
-    // Three gauges.
+    // Up to four gauges, each with its temperature below if it is known.
     let gpu = snap.gpu.as_ref();
-    let mem_note = bytes(snap.mem_used as f64);
-    // Temperature where the system gives it (macOS), clock speed otherwise.
-    let cpu_note = match snap.cpu_temp {
-        Some(t) => format!("{t:.0} °C"),
-        None if snap.cpu_ghz > 0.0 => format!("{} GHz", num(snap.cpu_ghz as f64, 1)),
-        None => "–".into(),
+    let note = |t: Option<f32>, color: fn(f32) -> Color32, other: String| match t.filter(|_| show.temps) {
+        Some(t) => (format!("{t:.0} °C"), color(t)),
+        None => (other, MUTED),
     };
+    let ghz = if snap.cpu_ghz > 0.0 { format!("{} GHz", num(snap.cpu_ghz as f64, 1)) } else { "–".into() };
+    let vram = gpu.map_or("–".into(), |g| bytes(g.mem_used as f64));
     let gauges = [
-        ("CPU", Some(snap.cpu), CPU, cpu_note, snap.cpu_temp.map_or(MUTED, temp_color)),
-        (
-            "GPU",
-            gpu.map(|g| g.load),
-            GPU,
-            gpu.and_then(|g| g.temp).map_or("–".into(), |t| format!("{t:.0} °C")),
-            gpu.and_then(|g| g.temp).map_or(MUTED, temp_color),
-        ),
-        ("RAM", Some(mem_pct(&snap)), MEM, mem_note, MUTED),
+        (show.cpu, "CPU", Some(snap.cpu), CPU, note(snap.cpu_temp, temp_color, ghz)),
+        (show.gpu, "GPU", gpu.map(|g| g.load), GPU, note(gpu.and_then(|g| g.temp), temp_color, vram)),
+        (show.mem, "RAM", Some(mem_pct(&snap)), MEM, (bytes(snap.mem_used as f64), MUTED)),
+        (show.disk, "Disco", disk_load(&snap), READ, note(disk_temp(&snap), disk_color, String::new())),
     ];
-    for (i, (name, value, color, note, note_color)) in gauges.into_iter().enumerate() {
-        let c = pos2(rect.left() + rect.width() * (i as f32 * 2.0 + 1.0) / 6.0, rect.top() + 48.0);
+    let gauges: Vec<_> = gauges.into_iter().filter(|g| g.0).collect();
+    let count = gauges.len() as f32;
+    for (i, (_, name, value, color, (note, note_color))) in gauges.into_iter().enumerate() {
+        let c = pos2(rect.left() + rect.width() * (i as f32 * 2.0 + 1.0) / (count * 2.0), rect.top() + 48.0);
         // Not animated on purpose: the widget is always visible and must cost one repaint per second.
         charts::ring(&p, c, 29.0, 6.0, value.unwrap_or(0.0) / 100.0, color);
         let label = value.map_or("–".into(), |v| format!("{v:.0}"));
@@ -84,30 +125,8 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
         p.text(c + vec2(0.0, 59.0), Align2::CENTER_CENTER, note, font(11.5), note_color);
     }
 
-    // Network sparkline, down and up on one shared scale.
-    let plot = Rect::from_min_max(rect.left_top() + vec2(16.0, 124.0), rect.right_bottom() - vec2(16.0, 34.0));
-    let max = charts::nice_max(down.iter().chain(&up).copied().fold(0.0, f32::max));
-    p.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, LINE));
-    for (data, color) in [(&down, DOWN), (&up, UP)] {
-        let pts: Vec<Pos2> = data
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let age = (data.len() - 1 - i) as f32;
-                pos2(plot.right() - age * plot.width() / 59.0, plot.bottom() - v / max * plot.height())
-            })
-            .collect();
-        if pts.len() > 1 {
-            area(&p, &pts, plot.top(), plot.bottom(), color, 0.3);
-            p.line(pts, Stroke::new(1.5, color));
-        }
-    }
-    let y = rect.bottom() - 18.0;
-    let arrows = [("Bajada", snap.down_bps, DOWN, plot.left()), ("Subida", snap.up_bps, UP, plot.center().x + 4.0)];
-    for (name, v, color, x) in arrows {
-        p.circle_filled(pos2(x + 4.0, y), 4.0, color);
-        let g = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, name, font(11.5), MUTED);
-        p.text(pos2(g.right() + 5.0, y), Align2::LEFT_CENTER, rate(v as f32), font(11.5), INK);
+    if show.net {
+        network(&p, rect, if count > 0.0 { 124.0 } else { 16.0 }, &snap, &down, &up);
     }
 
     if !settings.widget_locked && resp.drag_started_by(egui::PointerButton::Primary) {
@@ -136,8 +155,36 @@ pub fn widget(ui: &mut Ui, shared: &Shared) {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, temps: bool) {
+/// Network sparkline, down and up on one shared scale.
+fn network(p: &egui::Painter, rect: Rect, top: f32, snap: &Snapshot, down: &[f32], up: &[f32]) {
+    let plot = Rect::from_min_max(rect.left_top() + vec2(16.0, top), rect.right_bottom() - vec2(16.0, 34.0));
+    let max = charts::nice_max(down.iter().chain(up).copied().fold(0.0, f32::max));
+    p.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, LINE));
+    for (data, color) in [(down, DOWN), (up, UP)] {
+        let pts: Vec<Pos2> = data
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let age = (data.len() - 1 - i) as f32;
+                pos2(plot.right() - age * plot.width() / 59.0, plot.bottom() - v / max * plot.height())
+            })
+            .collect();
+        if pts.len() > 1 {
+            area(p, &pts, plot.top(), plot.bottom(), color, 0.3);
+            p.line(pts, Stroke::new(1.5, color));
+        }
+    }
+    let y = rect.bottom() - 18.0;
+    let arrows = [("Bajada", snap.down_bps, DOWN, plot.left()), ("Subida", snap.up_bps, UP, plot.center().x + 4.0)];
+    for (name, v, color, x) in arrows {
+        p.circle_filled(pos2(x + 4.0, y), 4.0, color);
+        let g = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, name, font(11.5), MUTED);
+        p.text(pos2(g.right() + 5.0, y), Align2::LEFT_CENTER, rate(v as f32), font(11.5), INK);
+    }
+}
+
+#[cfg(windows)]
+pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, show: &Show) {
     let snap = shared.snap.lock().unwrap().clone();
     let rect = ui.ctx().viewport_rect();
     let resp = ui.interact(rect, ui.scope_id().with("strip"), Sense::click());
@@ -152,38 +199,36 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, temps: bool) {
     let (y1, y2) = (rect.center().y - 8.5, rect.center().y + 8.0);
     let gpu = snap.gpu.as_ref();
     let cols = [
-        ("CPU", Some(snap.cpu), CPU, None, 8.0),
-        ("GPU", gpu.map(|g| g.load), GPU, gpu.and_then(|g| g.temp).filter(|_| !temps), 68.0),
-        ("RAM", Some(mem_pct(&snap)), MEM, None, if temps { 128.0 } else { 150.0 }),
+        (show.cpu, "CPU", Some(snap.cpu), CPU),
+        (show.gpu, "GPU", gpu.map(|g| g.load), GPU),
+        (show.mem, "RAM", Some(mem_pct(&snap)), MEM),
+        (show.disk, "Disco", disk_load(&snap), READ),
     ];
-    for (name, value, color, temp, x) in cols {
+    let mut x = 8.0;
+    for (_, name, value, color) in cols.into_iter().filter(|c| c.0) {
         // A small vertical level next to each value.
         let bar = Rect::from_min_max(pos2(x, y1 - 6.0), pos2(x + 4.0, y2 + 6.0));
         p.rect_filled(bar, 2.0, color.gamma_multiply(0.28));
         let h = bar.height() * value.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
         p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - h), bar.max), 2.0, color);
         p.text(pos2(x + 10.0, y1), Align2::LEFT_CENTER, name, font(11.0), muted);
-        let r = p.text(pos2(x + 10.0, y2), Align2::LEFT_CENTER, value.map_or("–".into(), pct), bold(13.0), ink);
-        if let Some(t) = temp {
-            let c = if t >= 85.0 && !light { temp_color(t) } else { muted };
-            p.text(pos2(r.right() + 5.0, y2), Align2::LEFT_CENTER, format!("{t:.0}°"), font(12.0), c);
-        }
+        p.text(pos2(x + 10.0, y2), Align2::LEFT_CENTER, value.map_or("–".into(), pct), bold(13.0), ink);
+        x += GAUGE;
     }
-    let mut net_x = 216.0;
-    if temps {
-        net_x += STRIP_WIDTH_TEMPS - STRIP_WIDTH;
-        for ((name, t, color), y) in strip_temps(&snap).into_iter().zip([y1, y2]) {
-            p.text(pos2(188.0, y), Align2::LEFT_CENTER, name, font(11.0), muted);
+    for pair in strip_temps(&snap, show).chunks(2) {
+        for (&(name, t, color), y) in pair.iter().zip([y1, y2]) {
+            p.text(pos2(x, y), Align2::LEFT_CENTER, name, font(11.0), muted);
             let c = if color != MUTED && !light { color } else { ink };
-            p.text(pos2(246.0, y), Align2::RIGHT_CENTER, format!("{t:.0}°"), bold(12.0), c);
+            p.text(pos2(x + 58.0, y), Align2::RIGHT_CENTER, format!("{t:.0}°"), bold(12.0), c);
         }
+        x += TEMPS;
     }
-    for (y, v, up) in [(y1, snap.down_bps, false), (y2, snap.up_bps, true)] {
-        let c = pos2(net_x, y);
+    for (y, v, up) in [(y1, snap.down_bps, false), (y2, snap.up_bps, true)].into_iter().filter(|_| show.net) {
+        let c = pos2(x, y);
         let d = if up { -1.0 } else { 1.0 };
         let tri = vec![c + vec2(-4.0, -3.0 * d), c + vec2(4.0, -3.0 * d), c + vec2(0.0, 3.5 * d)];
         p.add(egui::Shape::convex_polygon(tri, if up { UP } else { DOWN }, Stroke::NONE));
-        p.text(pos2(net_x + 10.0, y), Align2::LEFT_CENTER, rate(v as f32), font(12.0), ink);
+        p.text(pos2(x + 10.0, y), Align2::LEFT_CENTER, rate(v as f32), font(12.0), ink);
     }
 
     if resp.clicked() {
@@ -193,5 +238,27 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, temps: bool) {
     if resp.secondary_clicked() {
         crate::MENU_REQUEST.store(true, Ordering::Relaxed);
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_follow_what_is_shown() {
+        let none = Show { cpu: false, gpu: false, mem: false, net: false, disk: false, temps: false, procs: true };
+        let mut s = Snapshot { cpu_temp: Some(50.0), ..Default::default() };
+        let usual = Show { disk: false, ..Default::default() };
+        assert_eq!(widget_size(&usual), WIDGET_SIZE);
+        assert_eq!((widget_size(&none), strip_width(&s, &none)), (egui::Vec2::ZERO, 0.0));
+        assert_eq!(strip_width(&s, &Show { cpu: true, ..none }), 68.0);
+        assert_eq!(strip_width(&s, &usual), 344.0);
+        s.disks = vec![Disk { temp: Some(40.0), ..Default::default() }];
+        assert_eq!(strip_width(&s, &usual), 344.0);
+        s.gpu = Some(Gpu { temp: Some(60.0), ..Default::default() });
+        assert_eq!(strip_width(&s, &usual), 416.0);
+        let widths = strip_forms(&usual).map(|f| strip_width(&s, &f));
+        assert!(widths[0] > widths[1] && widths[1] >= widths[2]);
     }
 }

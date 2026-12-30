@@ -2,13 +2,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// One sample per second; an hour of history.
 pub const HISTORY: usize = 3600;
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub cpu_name: String,
     /// Percent, 0..=100, matching Task Manager (utility, capped at 100).
@@ -41,7 +41,7 @@ pub struct Snapshot {
     pub uptime_s: u64,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Gpu {
     pub name: String,
     pub load: f32,
@@ -55,20 +55,21 @@ pub struct Gpu {
     pub clock_mhz: Option<f32>,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Disk {
     pub index: u32,
     /// Drive letters, e.g. "C: D:".
     pub letters: String,
     pub model: String,
     /// Percent of time busy; NaN when the system does not report it.
+    #[serde(deserialize_with = "nan_if_null")]
     pub active: f32,
     pub read_bps: f64,
     pub write_bps: f64,
     pub temp: Option<f32>,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Volume {
     pub mount: String,
     pub label: String,
@@ -76,7 +77,7 @@ pub struct Volume {
     pub free: u64,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Proc {
     pub name: String,
     pub pids: Vec<u32>,
@@ -85,6 +86,11 @@ pub struct Proc {
     pub mem: u64,
     pub gpu: f32,
     pub io_bps: f64,
+}
+
+/// JSON writes NaN as null.
+fn nan_if_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or(f32::NAN))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +136,21 @@ impl History {
         }
     }
 
+    /// Everything, in a form that survives JSON: missing samples are None.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn export(&self) -> Vec<Vec<Option<f32>>> {
+        self.data.iter().map(|b| b.iter().map(|v| v.is_finite().then_some(*v)).collect()).collect()
+    }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn import(data: Vec<Vec<Option<f32>>>) -> Self {
+        let mut out = Self { pushed: data.first().map_or(0, Vec::len), ..Default::default() };
+        for (to, from) in out.data.iter_mut().zip(data) {
+            *to = from.into_iter().map(|v| v.unwrap_or(f32::NAN)).collect();
+        }
+        out.last_at = Some(std::time::Instant::now());
+        out
+    }
+
     /// The last `n` samples, oldest first.
     pub fn last(&self, s: Series, n: usize) -> Vec<f32> {
         let buf = &self.data[s as usize];
@@ -141,6 +162,26 @@ impl History {
 pub enum StripSide {
     Left,
     Right,
+}
+
+/// What the user wants to see in one place.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Show {
+    pub cpu: bool,
+    pub gpu: bool,
+    pub mem: bool,
+    pub net: bool,
+    pub disk: bool,
+    pub temps: bool,
+    /// Only in the panel.
+    pub procs: bool,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self { cpu: true, gpu: true, mem: true, net: true, disk: true, temps: true, procs: true }
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -155,7 +196,9 @@ pub struct Settings {
     pub strip_side: StripSide,
     /// 0 is the main taskbar; 1, 2… the other screens from left to right.
     pub strip_screen: usize,
-    pub strip_temps: bool,
+    pub strip_show: Show,
+    pub widget_show: Show,
+    pub panel_show: Show,
     pub ping: bool,
     pub hide_in_fullscreen: bool,
     pub auto_update: bool,
@@ -172,7 +215,10 @@ impl Default for Settings {
             strip: true,
             strip_side: StripSide::Left,
             strip_screen: 0,
-            strip_temps: true,
+            // The taskbar has little room.
+            strip_show: Show { disk: false, ..Default::default() },
+            widget_show: Show { disk: false, ..Default::default() },
+            panel_show: Show::default(),
             ping: true,
             hide_in_fullscreen: true,
             auto_update: true,
@@ -213,7 +259,11 @@ pub struct Shared {
     pub panel_open: AtomicBool,
     /// Asks an already open panel to come to the front.
     pub focus_panel: AtomicBool,
+    /// Receives the edited settings instead of saving them, in a process that does not own the file.
+    pub on_edit: OnceLock<OnEdit>,
 }
+
+type OnEdit = Box<dyn Fn(&Settings) + Send + Sync>;
 
 impl Shared {
     pub fn new(settings: Settings) -> Self {
@@ -223,6 +273,7 @@ impl Shared {
             settings: Mutex::new(settings),
             panel_open: AtomicBool::new(false),
             focus_panel: AtomicBool::new(false),
+            on_edit: OnceLock::new(),
         }
     }
     pub fn open_panel(&self) {
@@ -234,7 +285,31 @@ impl Shared {
         let before = s.clone();
         f(&mut s);
         if *s != before {
-            s.save();
+            match self.on_edit.get() {
+                Some(send) => send(&s),
+                None => s.save(),
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_and_its_history_survive_json() {
+        let disk = Disk { active: f32::NAN, temp: Some(40.0), ..Default::default() };
+        let snap = Snapshot { cpu: 12.5, disks: vec![disk], ..Default::default() };
+        let back: Snapshot = serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert!(back.cpu == 12.5 && back.disks[0].active.is_nan() && back.disks[0].temp == Some(40.0));
+
+        let mut h = History::default();
+        for _ in 0..3 {
+            h.push(&snap);
+        }
+        let back = History::import(serde_json::from_slice(&serde_json::to_vec(&h.export()).unwrap()).unwrap());
+        assert_eq!(back.last(Series::Cpu, 9), [12.5; 3]);
+        assert!(back.pushed == 3 && back.last(Series::Gpu, 9).iter().all(|v| v.is_nan()));
     }
 }

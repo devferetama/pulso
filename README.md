@@ -55,12 +55,16 @@ Para evitarlo hay que firmarla con un certificado Developer ID y notarizarla.
 | `src/model.rs` | Datos compartidos, historial de 1 hora y ajustes |
 | `src/panel.rs` | Panel: barra superior, resumen, procesos y ajustes |
 | `src/overlay.rs` | Widget y medidores de la barra |
+| `src/background.rs` | Windows: proceso siempre activo, con el icono, la barra y el widget |
+| `src/raster.rs` | Windows: dibuja la barra y el widget sin cargar el controlador de video |
+| `src/link.rs`, `src/panel_app.rs` | Windows: el panel, en un proceso aparte que termina al cerrarlo |
+| `src/app.rs` | macOS: todo en un solo proceso |
 | `src/charts.rs` | Gráficos |
 | `src/platform/` | Ventanas y funciones propias de cada sistema (barra superior, barra de tareas, inicio automático) |
 
 ## Límites
 
-- En Windows, la temperatura de la CPU requiere un controlador con permisos de administrador; no se muestra.
+- En Windows, la temperatura de la CPU requiere un controlador con permisos de administrador y Pulso no instala ninguno. La muestra mientras Core Temp o AIDA64 (con la memoria compartida activada) estén abiertos.
 - En Windows, la temperatura y el ventilador de la GPU salen del controlador de video. Los watts, el reloj y el punto más caliente solo se ven con AMD. Muchas gráficas integradas no informan temperatura.
 - En macOS no hay uso de GPU por programa, y la memoria de los procesos del sistema aparece como "–": ambos requieren administrador.
 - La memoria por programa suma la compartida entre sus procesos, así que puede superar la del Administrador de tareas.

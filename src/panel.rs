@@ -5,7 +5,8 @@ use crate::overlay::{mem_pct, temp_color};
 use crate::platform;
 use crate::theme::*;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Rect, RichText, ScrollArea, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Rect, RichText, ScrollArea, Sense, Stroke, Ui, ViewportBuilder,
+    ViewportCommand, pos2, vec2,
 };
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -41,7 +42,12 @@ pub struct PanelState {
 impl Default for PanelState {
     fn default() -> Self {
         Self {
-            tab: Tab::Summary,
+            // Test builds can start in the settings, to photograph them.
+            tab: if cfg!(feature = "prueba") && std::env::var_os("PULSO_AJUSTES").is_some() {
+                Tab::Settings
+            } else {
+                Tab::Summary
+            },
             window: 60,
             search: String::new(),
             sort: Sort::Cpu,
@@ -65,6 +71,9 @@ pub fn alerts(s: &Snapshot) -> Vec<String> {
     if let Some(v) = crate::update::ready() {
         out.push(format!("Versión {v} lista: se instala al cerrar esta ventana"));
     }
+    if let Some(t) = s.cpu_temp.filter(|t| *t >= 95.0) {
+        out.push(format!("CPU a {t:.0} °C"));
+    }
     if mem_pct(s) >= 90.0 {
         out.push(format!("RAM al {}", pct(mem_pct(s))));
     }
@@ -86,6 +95,24 @@ pub fn alerts(s: &Snapshot) -> Vec<String> {
         }
     }
     out
+}
+
+pub fn window() -> ViewportBuilder {
+    // Centred in the space left by the taskbar, and never larger than it.
+    let ([l, t, r, b], scale) = platform::work_area();
+    let area = [l, t, r, b].map(|v| v as f32 / scale);
+    let (room_x, room_y) = (area[2] - area[0], area[3] - area[1]);
+    let (w, h) = (room_x.min(1240.0), (room_y - 16.0).min(800.0));
+    ViewportBuilder::default()
+        .with_title("Pulso")
+        .with_position([area[0] + (room_x - w) / 2.0, area[1] + (room_y - h) / 2.0])
+        .with_icon(egui::IconData { rgba: crate::icon::rgba(64), width: 64, height: 64 })
+        .with_inner_size([w, h])
+        .with_min_inner_size([420.0, 420.0])
+        // macOS keeps its three buttons, drawn over our own top bar.
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
 }
 
 pub fn show(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
@@ -350,6 +377,12 @@ fn grid(origin: egui::Pos2, size: egui::Vec2, natural: &[f32]) -> (Vec<Rect>, f3
 
 fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
     let sensor_rows = sensor_rows(s);
+    let show = shared.settings.lock().unwrap().panel_show;
+    let on = [show.cpu, show.gpu, show.mem, show.net, show.disk, show.cpu, show.disk, show.temps, show.procs];
+    if !on.contains(&true) {
+        ui.label(RichText::new("No hay nada elegido para el panel. Puedes cambiarlo en Ajustes.").color(MUTED));
+        return;
+    }
     let natural = [
         210.0,
         210.0,
@@ -362,7 +395,11 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
         CARD_CHROME + PROCESS_ROW * 7.0,
     ];
     let size = ui.available_size();
-    let (cards, height) = grid(ui.cursor().min, size, &natural);
+    let shown: Vec<f32> = natural.iter().zip(on).filter(|(_, on)| *on).map(|(h, _)| *h).collect();
+    let (placed, height) = grid(ui.cursor().min, size, &shown);
+    // The place of each card, or None if the user does not want it.
+    let mut placed = placed.into_iter();
+    let cards = on.map(|on| if on { placed.next() } else { None });
     ui.allocate_exact_size(vec2(size.x, height), Sense::hover());
 
     let hist = shared.history.lock().unwrap();
@@ -426,6 +463,7 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
         ),
     ];
     for (r, (name, detail, value, note, data)) in cards[..3].iter().copied().zip(big) {
+        let Some(r) = r else { continue };
         let r = card(ui, r);
         title(ui, r, name, detail);
         let v = ui.painter().text(r.left_top() + vec2(0.0, 22.0), Align2::LEFT_TOP, value, bold(34.0), INK);
@@ -456,6 +494,7 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
         ),
     ];
     for (r, (name, detail, two)) in cards[3..5].iter().copied().zip(pairs) {
+        let Some(r) = r else { continue };
         let r = card(ui, r);
         title(ui, r, name, &detail);
         let mut lines = Vec::new();
@@ -467,12 +506,20 @@ fn summary(ui: &mut Ui, shared: &Shared, s: &Snapshot, window: usize) {
         chart(ui, plot, Chart { id: name, lines, window, max: None, format: rate, phase, pushed });
     }
     drop(hist);
-    cores(ui, cards[5], s);
+    if let Some(r) = cards[5] {
+        cores(ui, r, s);
+    }
 
     // Row 3: space, sensors and heaviest processes.
-    volumes(ui, cards[6], s);
-    sensors(ui, cards[7], sensor_rows);
-    top_processes(ui, cards[8], s);
+    if let Some(r) = cards[6] {
+        volumes(ui, r, s);
+    }
+    if let Some(r) = cards[7] {
+        sensors(ui, r, sensor_rows);
+    }
+    if let Some(r) = cards[8] {
+        top_processes(ui, r, s);
+    }
 }
 
 fn cores(ui: &mut Ui, r: Rect, s: &Snapshot) {
@@ -751,6 +798,38 @@ fn confirm_kill(ui: &mut Ui, st: &mut PanelState) {
     }
 }
 
+/// One row per thing and one column per place. The last field of a column is whether it lists programs.
+fn what_to_show(ui: &mut Ui, columns: &mut [(&str, &mut Show, bool)]) {
+    type Field = fn(&mut Show) -> &mut bool;
+    let rows: [(&str, Field); 7] = [
+        ("Procesador", |s| &mut s.cpu),
+        ("Gráfica", |s| &mut s.gpu),
+        ("Memoria", |s| &mut s.mem),
+        ("Red", |s| &mut s.net),
+        ("Discos", |s| &mut s.disk),
+        ("Temperaturas", |s| &mut s.temps),
+        ("Programas que más consumen", |s| &mut s.procs),
+    ];
+    egui::Grid::new("show").spacing(vec2(26.0, 9.0)).show(ui, |ui| {
+        ui.label("");
+        for (name, ..) in columns.iter() {
+            ui.label(RichText::new(*name).color(MUTED));
+        }
+        ui.end_row();
+        for (i, (name, field)) in rows.into_iter().enumerate() {
+            ui.label(name);
+            for (_, show, programs) in columns.iter_mut() {
+                if i < 6 || *programs {
+                    ui.checkbox(field(show), "");
+                } else {
+                    ui.label("");
+                }
+            }
+            ui.end_row();
+        }
+    });
+}
+
 fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
     let mut s = shared.settings.lock().unwrap().clone();
     let group = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
@@ -762,6 +841,20 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         });
         ui.add_space(10.0);
     };
+    group(ui, "Qué monitorear", &mut |ui| {
+        let mut columns: Vec<(&str, &mut Show, bool)> = Vec::new();
+        if cfg!(windows) {
+            columns.push(("Barra", &mut s.strip_show, false));
+        }
+        columns.push(("Widget", &mut s.widget_show, false));
+        columns.push(("Panel", &mut s.panel_show, true));
+        what_to_show(ui, &mut columns);
+        if cfg!(windows) {
+            let text = "La temperatura del procesador aparece mientras Core Temp o AIDA64 estén abiertos: \
+                        Windows no la entrega por sí solo.";
+            ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap());
+        }
+    });
     group(ui, "Widget flotante", &mut |ui| {
         ui.checkbox(&mut s.widget, "Mostrar el widget en el escritorio");
         ui.add_enabled_ui(s.widget, |ui| {
@@ -793,10 +886,6 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
                 ui.radio_value(&mut s.strip_side, StripSide::Left, "A la izquierda");
                 ui.radio_value(&mut s.strip_side, StripSide::Right, "Lo más cerca del reloj");
             });
-            ui.checkbox(&mut s.strip_temps, "Mostrar temperaturas de la gráfica y del disco más caliente")
-                .on_hover_text(
-                    "Windows no entrega la del procesador sin un controlador con permisos de administrador.",
-                );
         });
         ui.label(RichText::new("Usan un espacio libre de la barra. Si no queda ninguno, se ocultan.").color(MUTED));
     });

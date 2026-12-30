@@ -1,5 +1,7 @@
 //! Colours, fonts and Spanish number formatting.
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId};
+#[cfg(windows)]
+use std::sync::OnceLock;
 
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -36,8 +38,11 @@ pub fn bold(size: f32) -> FontId {
 #[cfg(windows)]
 fn system_fonts() -> (Option<FontData>, Option<FontData>) {
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let load = |file: &str| std::fs::read(format!("{dir}\\Fonts\\{file}")).ok().map(FontData::from_owned);
-    (load("segoeui.ttf"), load("seguisb.ttf"))
+    let load = |file: &str| std::fs::read(format!("{dir}\\Fonts\\{file}")).ok().map(|b| &*b.leak());
+    // Read once: the strip and the widget have a context each and share the same bytes.
+    static FONTS: OnceLock<[Option<&[u8]>; 2]> = OnceLock::new();
+    let [regular, bold] = *FONTS.get_or_init(|| [load("segoeui.ttf"), load("seguisb.ttf")]);
+    (regular.map(FontData::from_static), bold.map(FontData::from_static))
 }
 
 /// San Francisco is one variable font; the weight is chosen on its axis.

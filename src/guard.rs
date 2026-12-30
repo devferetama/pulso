@@ -2,6 +2,7 @@
 //! first drops to a light mode and then closes the app if it still uses too much.
 use crate::model::{Settings, Shared};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ static LIGHT: AtomicBool = AtomicBool::new(false);
 static OWN_GPU: AtomicU32 = AtomicU32::new(0);
 /// The previous run ended with a problem.
 static LAST_CLOSED: AtomicBool = AtomicBool::new(false);
+/// This process only shows the panel.
+static IS_PANEL: AtomicBool = AtomicBool::new(false);
 /// Frames drawn by all the windows.
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// The latest checks, for the report.
@@ -41,6 +44,32 @@ pub fn set_own_gpu(load: f32) {
     OWN_GPU.store(load.to_bits(), Ordering::Relaxed);
 }
 
+/// The panel cannot read this by itself: its state comes from the background process.
+#[cfg(windows)]
+pub fn follow(light: bool, last_closed: bool) {
+    LAST_CLOSED.store(last_closed, Ordering::Relaxed);
+    if light {
+        LIGHT.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The process runs below normal priority, so on a saturated PC it would get no turns at all. The
+/// two threads that read and draw the meters use little, and get back the normal priority.
+#[cfg(windows)]
+pub fn keep_responsive() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
+/// Shortest time between two frames of a window.
+pub fn frame_time() -> Duration {
+    Duration::from_millis(if light() { 100 } else { 16 })
+}
+
+pub fn count_frame() {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+}
+
 /// One per window. Sleeps so a window never draws faster than its cap, whatever asks for it:
 /// egui repaints on every mouse move, and vertical sync can be off in the driver.
 #[derive(Default)]
@@ -48,12 +77,11 @@ pub struct Pace(Option<Instant>);
 
 impl Pace {
     pub fn wait(&mut self) {
-        let min = Duration::from_millis(if light() { 100 } else { 16 });
-        if let Some(rest) = self.0.and_then(|t| min.checked_sub(t.elapsed())) {
+        if let Some(rest) = self.0.and_then(|t| frame_time().checked_sub(t.elapsed())) {
             std::thread::sleep(rest);
         }
         self.0 = Some(Instant::now());
-        FRAMES.fetch_add(1, Ordering::Relaxed);
+        count_frame();
     }
 }
 
@@ -113,7 +141,8 @@ pub fn report(why: &str) {
         return;
     }
     let mut text = format!(
-        "Pulso {} se cerró: {why}\nSistema: {}\nHilos: {}\n",
+        "{} {} se cerró: {why}\nSistema: {}\nHilos: {}\n",
+        if IS_PANEL.load(Ordering::Relaxed) { "El panel de Pulso" } else { "Pulso" },
         env!("CARGO_PKG_VERSION"),
         sysinfo::System::long_os_version().unwrap_or_default(),
         std::thread::available_parallelism().map_or(0, |n| n.get()),
@@ -136,7 +165,7 @@ pub fn report(why: &str) {
     if std::fs::write(path, text).is_ok()
         && let Ok(exe) = std::env::current_exe()
     {
-        let _ = std::process::Command::new(exe).arg(NOTICE_ARG).spawn();
+        let _ = std::process::Command::new(exe).arg(NOTICE_ARG).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
     }
 }
 
@@ -144,6 +173,12 @@ pub fn report(why: &str) {
 pub fn show_notice() {
     if let Some(text) = report_path().and_then(|p| std::fs::read_to_string(p).ok()) {
         let first = text.lines().next().unwrap_or_default();
+        #[cfg(feature = "prueba")]
+        if std::env::var_os("PULSO_SIN_FOCO").is_some() {
+            // Automatic tests: no message box over whatever the user is doing.
+            let _ = std::fs::write(report_path().unwrap().with_file_name("aviso-visto.txt"), first);
+            return;
+        }
         os::notice(
             &format!(
                 "{first}.\n\nPulso se cerró para no afectar tu equipo. No se envió nada.\n\n\
@@ -154,15 +189,22 @@ pub fn show_notice() {
     }
 }
 
-/// `close` asks the app to quit in order; it is ended anyway if it does not.
-pub fn start(shared: Arc<Shared>, close: impl Fn() + Send + 'static) {
-    let _ = SHARED.set(shared);
-    // After a failure, the next run starts light and says so. The report is kept under another name.
+/// After a failure, the next run starts light and says so. The report is kept under another name.
+pub fn recover() {
     if let Some(path) = report_path()
         && std::fs::rename(&path, path.with_file_name("pulso-error-anterior.txt")).is_ok()
     {
         LAST_CLOSED.store(true, Ordering::Relaxed);
         LIGHT.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `close` asks the app to quit in order; it is ended anyway if it does not.
+pub fn start(shared: Arc<Shared>, panel_only: bool, close: impl Fn() + Send + 'static) {
+    let _ = SHARED.set(shared);
+    IS_PANEL.store(panel_only, Ordering::Relaxed);
+    if !panel_only {
+        recover();
     }
     std::panic::set_hook(Box::new(|info| {
         // Only the file name: the full path would include the folders of the build machine.
@@ -172,6 +214,8 @@ pub fn start(shared: Arc<Shared>, close: impl Fn() + Send + 'static) {
         });
         let what = info.payload_as_str().unwrap_or("error interno");
         report(&format!("{what}{}", at.unwrap_or_default()));
+        // Aborting would leave the process frozen on screen while the system writes its own report.
+        os::end();
     }));
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
     let cap = cpu_cap(cores);
@@ -232,7 +276,11 @@ mod os {
         // SAFETY: Windows passes valid pointers to this filter.
         let code = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) }.map_or(0, |r| r.ExceptionCode.0);
         super::report(&format!("falla 0x{code:08X} del sistema o de un controlador"));
-        0 // Continue with the normal Windows handling.
+        1 // End now, instead of staying frozen on screen while Windows writes its own report.
+    }
+
+    pub fn end() {
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 101) };
     }
 
     pub fn notice(message: &str, detail: &str) {
@@ -269,6 +317,16 @@ mod os {
         unsafe {
             SetUnhandledExceptionFilter(Some(crashed));
             let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+            // The panel, and a copy started by an update, are already inside the job of the process
+            // that launched them. Another job would take its share from that one's, not from the machine.
+            let mut current = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+            let size = size_of_val(&current) as u32;
+            let info = (&raw mut current).cast();
+            if QueryInformationJobObject(None, JobObjectCpuRateControlInformation, info, size, None).is_ok()
+                && current.ControlFlags.contains(JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP)
+            {
+                return;
+            }
             let Ok(job) = CreateJobObjectW(None, None) else { return };
             let mut rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
                 ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
@@ -316,6 +374,11 @@ mod os {
 #[cfg(target_os = "macos")]
 mod os {
     use std::time::Duration;
+
+    pub fn end() {
+        // SAFETY: ends the process at once, without running anything else.
+        unsafe { libc::_exit(101) };
+    }
 
     pub fn notice(message: &str, detail: &str) {
         // The texts go as arguments, so nothing in them can run as script.
