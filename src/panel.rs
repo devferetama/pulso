@@ -849,9 +849,9 @@ fn settings(ui: &mut Ui, shared: &Shared, st: &mut PanelState) {
         columns.push(("Widget", &mut s.widget_show, false));
         columns.push(("Panel", &mut s.panel_show, true));
         what_to_show(ui, &mut columns);
-        if cfg!(windows) {
-            let text = "La temperatura del procesador aparece mientras Core Temp o AIDA64 estén abiertos: \
-                        Windows no la entrega por sí solo.";
+        if cfg!(windows) && shared.snap.lock().unwrap().cpu_temp.is_none() {
+            let text = "Falta la temperatura del procesador: Windows no la entrega por sí solo. Abre Core Temp \
+                        y aparecerá aquí en unos segundos. También sirve AIDA64 con la memoria compartida activada.";
             ui.add(egui::Label::new(RichText::new(text).color(MUTED)).wrap());
         }
     });

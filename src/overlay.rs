@@ -47,15 +47,15 @@ pub fn widget_size(show: &Show) -> egui::Vec2 {
     vec2(width.max(rings as f32 * 90.0 + 2.0), if show.net { net_top + 90.0 } else { 128.0 })
 }
 
-/// Temperatures known now: name, value and colour.
+/// Temperatures known now of the things that are shown: name, value and colour.
 #[cfg(windows)]
 fn strip_temps(s: &Snapshot, show: &Show) -> Vec<(&'static str, f32, Color32)> {
     if !show.temps {
         return Vec::new();
     }
-    let cpu = s.cpu_temp.map(|t| ("CPU", t, temp_color(t)));
-    let gpu = s.gpu.as_ref().and_then(|g| g.temp).map(|t| ("GPU", t, temp_color(t)));
-    let disk = disk_temp(s).map(|t| ("Disco", t, disk_color(t)));
+    let cpu = s.cpu_temp.filter(|_| show.cpu).map(|t| ("CPU", t, temp_color(t)));
+    let gpu = s.gpu.as_ref().and_then(|g| g.temp).filter(|_| show.gpu).map(|t| ("GPU", t, temp_color(t)));
+    let disk = disk_temp(s).filter(|_| show.disk).map(|t| ("Disco", t, disk_color(t)));
     [cpu, gpu, disk].into_iter().flatten().collect()
 }
 
@@ -216,7 +216,9 @@ pub fn strip(ui: &mut Ui, shared: &Shared, light: bool, show: &Show) {
         x += GAUGE;
     }
     for pair in strip_temps(&snap, show).chunks(2) {
-        for (&(name, t, color), y) in pair.iter().zip([y1, y2]) {
+        // One alone goes in the middle.
+        let rows = if pair.len() == 1 { [(y1 + y2) / 2.0; 2] } else { [y1, y2] };
+        for (&(name, t, color), y) in pair.iter().zip(rows) {
             p.text(pos2(x, y), Align2::LEFT_CENTER, name, font(11.0), muted);
             let c = if color != MUTED && !light { color } else { ink };
             p.text(pos2(x + 58.0, y), Align2::RIGHT_CENTER, format!("{t:.0}°"), bold(12.0), c);
@@ -253,11 +255,13 @@ mod tests {
         assert_eq!(widget_size(&usual), WIDGET_SIZE);
         assert_eq!((widget_size(&none), strip_width(&s, &none)), (egui::Vec2::ZERO, 0.0));
         assert_eq!(strip_width(&s, &Show { cpu: true, ..none }), 68.0);
+        assert_eq!(strip_width(&s, &Show { gpu: true, temps: true, ..none }), 68.0);
         assert_eq!(strip_width(&s, &usual), 344.0);
         s.disks = vec![Disk { temp: Some(40.0), ..Default::default() }];
         assert_eq!(strip_width(&s, &usual), 344.0);
         s.gpu = Some(Gpu { temp: Some(60.0), ..Default::default() });
-        assert_eq!(strip_width(&s, &usual), 416.0);
+        assert_eq!(strip_width(&s, &usual), 344.0);
+        assert_eq!(strip_width(&s, &Show::default()), 476.0);
         let widths = strip_forms(&usual).map(|f| strip_width(&s, &f));
         assert!(widths[0] > widths[1] && widths[1] >= widths[2]);
     }

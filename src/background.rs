@@ -425,7 +425,8 @@ impl Background {
             (settings.widget, settings.strip) = (on, on);
         }
         // Windows are dropped, not hidden, under full-screen apps: nothing is drawn during a game.
-        let covered = if settings.hide_in_fullscreen { platform::fullscreen_monitor() } else { None };
+        let covered = if settings.hide_in_fullscreen { platform::fullscreen_monitors() } else { Vec::new() };
+        let free = |monitor: Option<isize>| !monitor.is_some_and(|m| covered.contains(&m));
 
         let place = |width| platform::strip_rect(width, settings.strip_side, settings.strip_screen);
         let snap = self.shared.snap.lock().unwrap().clone();
@@ -433,9 +434,7 @@ impl Background {
             let width = overlay::strip_width(&snap, &show);
             (width > 0.0).then(|| place(width)).flatten().map(|slot| (slot, width, show))
         });
-        let slot = fits.filter(|_| {
-            settings.strip && (covered.is_none() || covered != platform::taskbar_monitor(settings.strip_screen))
-        });
+        let slot = fits.filter(|_| settings.strip && free(platform::taskbar_monitor(settings.strip_screen)));
         let mut repaint = false;
         if let Some((slot, width, show)) = slot {
             let scale = (slot.right - slot.left) as f32 / width;
@@ -457,7 +456,7 @@ impl Background {
         let pos = settings.widget_pos.unwrap_or(self.widget_at);
         let monitor = platform::monitor_at((pos[0] * main) as i32 + 40, (pos[1] * main) as i32 + 40);
         let wanted = overlay::widget_size(&settings.widget_show);
-        if settings.widget && wanted.x > 0.0 && (covered.is_none() || covered != monitor) {
+        if settings.widget && wanted.x > 0.0 && free(monitor) {
             if self.widget.is_none() {
                 let (left, top) = ((self.widget_at[0] * main) as i32, (self.widget_at[1] * main) as i32);
                 self.widget = Overlay::new(WIDGET_TITLE, RECT { left, top, right: left + 1, bottom: top + 1 }, main);

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{ContextMenu, Menu};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
@@ -362,15 +362,59 @@ fn is_above(a: HWND, b: HWND) -> bool {
 
 /// The monitor covered by a full-screen foreground app (game, video), if any.
 pub fn fullscreen_monitor() -> Option<isize> {
+    unsafe { fills_monitor(GetForegroundWindow()) }
+}
+
+/// Every monitor covered by a full-screen app, also while the user works on another screen.
+pub fn fullscreen_monitors() -> Vec<isize> {
+    /// Monitors whose top window was already found, and whether it is full screen.
+    type Seen = Vec<(isize, bool)>;
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the list below, alive during the whole enumeration.
+        let seen = unsafe { &mut *(l.0 as *mut Seen) };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return true.into();
+            }
+            // Overlays of other programs span the screen too, but let what is below be seen.
+            let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
+            if ex.0 & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0 {
+                return true.into();
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+            if cloaked != 0 {
+                return true.into();
+            }
+            let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize;
+            if seen.iter().any(|s| s.0 == monitor) {
+                return true.into();
+            }
+            // A maximized window hides the full-screen one behind it; a small one does not.
+            if fills_monitor(h).is_some() {
+                seen.push((monitor, true));
+            } else if IsZoomed(h).as_bool() {
+                seen.push((monitor, false));
+            }
+        }
+        true.into()
+    }
+    let mut seen: Seen = fullscreen_monitor().map(|m| (m, true)).into_iter().collect();
+    // From the top window to the bottom one.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut seen as *mut Seen as isize)) };
+    seen.into_iter().filter(|s| s.1).map(|s| s.0).collect()
+}
+
+/// The monitor that `hwnd` covers completely, unless it belongs to Pulso or to the shell.
+unsafe fn fills_monitor(hwnd: HWND) -> Option<isize> {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() {
+        if hwnd.is_invalid() {
             return None;
         }
         let mut pid = 0;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let mut buf = [0u16; 64];
-        let n = GetClassNameW(fg, &mut buf) as usize;
+        let n = GetClassNameW(hwnd, &mut buf) as usize;
         let class = String::from_utf16_lossy(&buf[..n]);
         // The desktop, Start, Search and Task View also span the monitor.
         let shell =
@@ -379,15 +423,15 @@ pub fn fullscreen_monitor() -> Option<isize> {
             return None;
         }
         // A maximized normal window covers the monitor when the taskbar auto-hides.
-        if IsZoomed(fg).as_bool() && GetWindowLongPtrW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
+        if IsZoomed(hwnd).as_bool() && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
             return None;
         }
-        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
-        let (r, m) = (rect_of(fg)?, info.rcMonitor);
+        let (r, m) = (rect_of(hwnd)?, info.rcMonitor);
         (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom).then_some(monitor.0 as isize)
     }
 }
